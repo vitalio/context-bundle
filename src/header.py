@@ -25,6 +25,8 @@ VERSION = "__VERSION__"
 REPO_MARKER = "context-bundle-repo: vitalio/context-bundle"
 DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/vitalio/context-bundle/main/context"
 SPEC_FILE_NAME = ".context.bundle"
+AGENTS_MD_NAME = "AGENTS.md"
+COMPILED_FORMAT_VERSION = "1"
 PRODUCER_NAME = "vitalio/context-bundle"
 EMBEDDED_RULE_CONTEXT = ""
 EMBEDDED_RULE_NAME = "context"
@@ -44,13 +46,13 @@ HELP_USAGE = (
 )
 HELP_SECTIONS = (
     (
-        "Commands:",
+        "Bundle Commands:",
         (
             (
                 "{prog} [k=v ...] [FILE ...]",
-                "Build context bundle from .context.bundle to stdout (stdin: "
-                "Key: Value preamble, task ID, or prompt; sets piped=1 on prompt; empty piped "
-                "stdin exits 2)",
+                "Build context bundle from the compiled AGENTS.md block or .context.bundle to "
+                "stdout (stdin: Key: Value preamble, task ID, or prompt; sets piped=1 on prompt; "
+                "empty piped stdin exits 2)",
             ),
             (
                 "--bundle <pkg>[:<name>] [k=v]",
@@ -66,14 +68,24 @@ HELP_SECTIONS = (
                 "--list | -l [pkg]",
                 "List bundles, rules, and built-in variables (default: local agents/ and .context.bundle)",
             ),
+            (
+                "--compile [-f SPEC] [-C DIR]",
+                "Compile .context.bundle (or SPEC) and its package rules into a delimited block "
+                "in AGENTS.md, keeping user sections; carries trust from a trusted SPEC",
+            ),
+            ("--tree [DIR] [opts]", "Print token-budgeted repository file tree to stdout"),
+        ),
+    ),
+    (
+        "Maintenance Commands:",
+        (
             ("--update-cache", "Refresh cached git packages and URL files in {cache_dir}"),
             ("--init [--force]", "Create a starter .context.bundle in the current directory"),
             (
                 "--trust [opts]",
-                "Trust current .context.bundle or revoke/list entries in {trust_file} "
-                "(options: [DIR], --revoke, --list, -C DIR)",
+                "Trust the current bundle source or revoke/list entries in {trust_file} "
+                "(options: [DIR], --revoke, --list, -C DIR, -f FILE)",
             ),
-            ("--tree [DIR] [opts]", "Print token-budgeted repository file tree to stdout"),
             (
                 "--update [--check | --force]",
                 "Self-update {prog} from GitHub (vitalio/context-bundle) or check for updates",
@@ -91,6 +103,11 @@ HELP_SECTIONS = (
                 "path:LINE slices (1-based, inclusive)",
             ),
             ("-C, --dir DIR", "Set working directory (default: piped Workdir: or cwd)"),
+            (
+                "-f, --file FILE",
+                "Bundle source: .context.bundle, AGENTS.md, or a custom .bundle file "
+                "(default: compiled AGENTS.md block, else .context.bundle)",
+            ),
             ("-v, --verbose", "Include rule provenance trace comments"),
             ("--plain", "Omit transport Bundle-* headers and JSON fragment markers"),
             ("--refresh", "Re-fetch each remote package or URL at most once per run"),
@@ -102,7 +119,7 @@ HELP_SECTIONS = (
                 "--force",
                 "Overwrite existing .context.bundle (--init) or force reinstall (--update)",
             ),
-            ("--revoke", "Revoke trust for current .context.bundle (with --trust)"),
+            ("--revoke", "Revoke trust for the current bundle source (with --trust)"),
             ("-l, --list", "List bundles/rules, or list trusted specs (with --trust)"),
             ("-V, --version", "Print version and exit 0"),
             ("-h, --help", "Print this usage and exit 0"),

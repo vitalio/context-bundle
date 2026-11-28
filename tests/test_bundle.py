@@ -1912,5 +1912,96 @@ class TestBundle(AgentsBundleTestCase):
         self.assertIn("unknown rule 'role/reivew' in package 'vitalio/agents-rules'", r_typo.stderr)
 
 
+class TestCompiledSource(AgentsBundleTestCase):
+    SPEC = "bundle vitalio/agents-rules\nfile AGENTS.md\n"
+    USER = "# Project\n\nUser rules.\n"
+
+    def _write_compiled(self, mod, spec, source_sha=None, user=None):
+        pkg = self.tmp / "offline_rules_pkg"
+        files = {
+            ("vitalio/agents-rules", p.relative_to(pkg).as_posix()): p.read_text(encoding="utf-8")
+            for p in sorted((pkg / "agents").rglob("*"))
+            if p.is_file()
+        }
+        attrs = {"source": ".context.bundle", "sha256": source_sha} if source_sha else {}
+        block = mod.render_compiled_block(mod.CompiledBlock(attrs, spec, files))
+        agents = self.tmp / "AGENTS.md"
+        agents.write_text(mod.replace_compiled_block(self.USER if user is None else user, block), encoding="utf-8")
+        return agents
+
+    def _offline_env(self):
+        return {k: v for k, v in os.environ.items() if k != "CONTEXT_BUNDLE_LOCAL_PKG_DIR"}
+
+    def test_compiled_agents_md_matches_spec_bundle_offline(self):
+        mod = self._load_bundle_module()
+        spec = self.tmp / ".context.bundle"
+        spec.write_text(self.SPEC, encoding="utf-8")
+        self._write_compiled(mod, self.SPEC, source_sha=mod.file_sha256(spec))
+        online = self._run([str(SCRIPT), "--plain", "-f", ".context.bundle", "role=execute"], cwd=str(self.tmp))
+        self._assert_ok(online)
+        for role, needle in (("execute", "Role (Executor)"), ("audit", "Role (Auditor)")):
+            with self.subTest(role=role):
+                r = self._run([str(SCRIPT), "--plain", f"role={role}"], cwd=str(self.tmp), env=self._offline_env())
+                self._assert_ok(r)
+                self.assertEqual(r.stdout.count(needle), 1)
+                self.assertEqual(r.stdout.count("<!-- context:"), 0)
+                self.assertEqual(r.stdout.count("===== $ cat AGENTS.md =====\n# Project\n\nUser rules.\n"), 1)
+                self.assertEqual(r.stderr.count("stale"), 0)
+                if role == "execute":
+                    self.assertEqual(r.stdout, online.stdout)
+
+    def test_compiled_agents_md_trust_tracks_block_only(self):
+        mod = self._load_bundle_module()
+        agents = self._write_compiled(mod, "cmd echo compiled-ok\n")
+        env = self._offline_env()
+        r = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("untrusted AGENTS.md", r.stderr)
+        self._trust()
+        r = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env)
+        self._assert_ok(r)
+        self.assertEqual(r.stdout.count("===== $ echo compiled-ok =====\ncompiled-ok"), 1)
+        with self.subTest(case="user edits keep trust"):
+            agents.write_text("# Edited\n\n" + agents.read_text(encoding="utf-8"), encoding="utf-8")
+            self._assert_ok(self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env))
+        with self.subTest(case="block edits require trust again"):
+            self._write_compiled(mod, "cmd echo changed\n")
+            r = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("untrusted AGENTS.md", r.stderr)
+
+    def test_file_option_selects_bundle_source(self):
+        mod = self._load_bundle_module()
+        (self.tmp / ".context.bundle").write_text("prompt from-spec\n", encoding="utf-8")
+        (self.tmp / "custom.bundle").write_text("prompt from-custom\n", encoding="utf-8")
+        self._write_compiled(mod, "prompt from-compiled\n", source_sha="0" * 64)
+        cases = {
+            (): ("from-compiled", 1),
+            ("-f", "AGENTS.md"): ("from-compiled", 1),
+            ("--file", ".context.bundle"): ("from-spec", 0),
+            ("-f", "custom.bundle"): ("from-custom", 0),
+        }
+        for args, (needle, n_stale) in cases.items():
+            with self.subTest(args=args):
+                r = self._run([str(SCRIPT), "--plain", *args], cwd=str(self.tmp))
+                self._assert_ok(r)
+                self.assertEqual(r.stdout.count(needle), 1)
+                self.assertEqual(r.stderr.count("block is stale relative to .context.bundle"), n_stale)
+        with self.subTest(case="missing file"):
+            r = self._run([str(SCRIPT), "-f", "missing.bundle"], cwd=str(self.tmp))
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("bundle source not found: missing.bundle", r.stderr)
+        with self.subTest(case="--bundle rejects -f"):
+            r = self._run([str(SCRIPT), "--bundle", "vitalio/agents-rules", "-f", "AGENTS.md"], cwd=str(self.tmp))
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("cannot be combined with --bundle", r.stderr)
+        with self.subTest(case="no source"):
+            (self.tmp / ".context.bundle").unlink()
+            (self.tmp / "AGENTS.md").write_text("# Only user\n", encoding="utf-8")
+            r = self._run([str(SCRIPT)], cwd=str(self.tmp))
+            self.assertEqual(r.returncode, 2)
+            self.assertIn(".context.bundle not found", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

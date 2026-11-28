@@ -21,6 +21,7 @@ from src.rules_engine import (
     format_collected_rules,
 )
 from src.bundle import cmd_bundle, cmd_init, cmd_trust
+from src.compile import cmd_compile
 
 
 def parse_version_from_source(source: str) -> str | None:
@@ -222,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_init(force=force)
     if args and args[0] == "--trust":
         return cmd_trust(args[1:])
+    if args and args[0] == "--compile":
+        return cmd_compile(args[1:])
     if args and args[0] == "--tree":
         return cmd_tree(args[1:])
     if args and args[0] == "--update":

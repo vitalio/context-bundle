@@ -1,4 +1,4 @@
-# 🎯 [NEXT] F35: Compile self-contained AGENTS.md (--compile) and load compiled context with -f/--file override
+# 🔎 [REVIEW] F35: Compile self-contained AGENTS.md (--compile) and load compiled context with -f/--file override
 
 - Depends on: F36 -> F34
 - Depends on: F39, D1 -> F44 -> F45

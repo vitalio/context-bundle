@@ -812,5 +812,36 @@ class TestRulesEngine(AgentsBundleTestCase):
                 self.assertEqual(kwargs.get("env", {}).get("GIT_TERMINAL_PROMPT"), "0")
 
 
+class TestPackageOverlay(AgentsBundleTestCase):
+    def test_package_slug_variants(self):
+        mod = self._load_bundle_module()
+        cases = {
+            "vitalio/agents-rules": "vitalio/agents-rules",
+            "vitalio/agents-rules@v1": "vitalio/agents-rules@v1",
+            "https://example.com/x/y.git": "https_example.com_x_y.git",
+        }
+        for spec, slug in cases.items():
+            with self.subTest(spec=spec):
+                self.assertEqual(mod.package_slug(spec), slug)
+        with self.assertRaises(SystemExit):
+            mod.package_slug("not a package")
+
+    def test_package_overlay_takes_precedence_and_is_strict(self):
+        mod = self._load_bundle_module()
+        overlay = self.tmp / "overlay"
+        (overlay / "vitalio/agents-rules/agents").mkdir(parents=True)
+        (overlay / "vitalio/agents-rules@v2/agents").mkdir(parents=True)
+        mod.set_package_overlay(overlay)
+        try:
+            self.assertEqual(mod._resolve_package_dir("vitalio/agents-rules"), overlay / "vitalio/agents-rules")
+            self.assertEqual(mod._resolve_package_dir("vitalio/agents-rules@v2"), overlay / "vitalio/agents-rules@v2")
+            with self.assertRaises(SystemExit) as cm:
+                mod._resolve_package_dir("vitalio/missing")
+            self.assertIn("not embedded in the compiled AGENTS.md block", str(cm.exception))
+        finally:
+            mod.set_package_overlay(None)
+        self.assertEqual(mod._resolve_package_dir("vitalio/agents-rules"), self.tmp / "offline_rules_pkg")
+
+
 if __name__ == "__main__":
     unittest.main()

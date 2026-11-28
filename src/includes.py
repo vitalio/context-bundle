@@ -3,7 +3,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from src.header import AGENTS_MD_NAME
 from src.core import prog_name
+from src.agents_md import compiled_line_range, strip_compiled_block
 
 
 _LINE_RANGE_RE = re.compile(r"^(.*?):(\d+)(?:-(\d+))?$")
@@ -122,12 +124,30 @@ class IncludeSpan:
         self.whole_text = whole_text
 
 
-def read_span(path: Path, disp: str, start: int | None, end: int | None, chain: list[str]) -> IncludeSpan:
+def read_span(
+    path: Path, disp: str, start: int | None, end: int | None, chain: list[str]
+) -> IncludeSpan | None:
+    """Read a whole file or a 1-based inclusive slice of it.
+
+    In AGENTS.md the compiled context block is dropped so only user-authored
+    lines are emitted; None means no user-authored content remains to include.
+    """
     text = path.read_text(encoding="utf-8", errors="replace")
+    block = compiled_line_range(text, label=disp) if path.name == AGENTS_MD_NAME else None
     if start is None or end is None:
+        if block is not None:
+            text = strip_compiled_block(text, label=disp)
+            if not text.strip():
+                return None
         return IncludeSpan(str(path), disp, None, None, {}, list(chain), whole_text=text)
     text_lines = text.splitlines()
-    picked = {n: text_lines[n - 1] for n in range(start, min(end, len(text_lines)) + 1)}
+    picked = {
+        n: text_lines[n - 1]
+        for n in range(start, min(end, len(text_lines)) + 1)
+        if block is None or not block[0] <= n <= block[1]
+    }
+    if block is not None and not picked:
+        return None
     return IncludeSpan(str(path), disp, start, end, picked, list(chain))
 
 

@@ -120,7 +120,8 @@ class TestUpstream(AgentsBundleTestCase):
             "    let title={vitalio.todo_md.title:}\n"
             "    export title\n"
             "if role=work\n"
-            "    file {todo_md.files:}\n"
+            "    let extra_files=b.py\n"
+            "    file {extra_files:}\n"
             "prompt Local note for {vitalio.todo_md.prefix:}:{task:}\n",
             encoding="utf-8",
         )

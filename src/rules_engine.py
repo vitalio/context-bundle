@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src.header import SPEC_FILE_NAME, VAR_NAME_PATTERN, VERSION
+from src.header import AGENTS_MD_NAME, SPEC_FILE_NAME, VAR_NAME_PATTERN, VERSION
 from src.core import cache_dir_path, prog_name
 
 
@@ -346,9 +346,44 @@ def _split_pkg_ref(pkg_spec: str, prog: str) -> tuple[str, str]:
     return pkg_spec, ""
 
 
+def _package_url_and_slug(pkg_spec: str) -> tuple[str, str]:
+    """Return (clone URL, cache/overlay directory slug including any @ref) for a package spec."""
+    prog = prog_name()
+    repo_part, ref = _split_pkg_ref(pkg_spec, prog)
+    if repo_part.startswith(("http://", "https://", "git@")):
+        url = repo_part
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "_", repo_part.strip("/"))
+    elif re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_part):
+        url = f"https://github.com/{repo_part}.git"
+        slug = repo_part
+    else:
+        raise SystemExit(f"{prog}: invalid package reference {pkg_spec!r}")
+    return url, (f"{slug}@{ref}" if ref else slug)
+
+
+def package_slug(pkg_spec: str) -> str:
+    return _package_url_and_slug(pkg_spec)[1]
+
+
+_PKG_OVERLAY: list[Path] = []
+
+
+def set_package_overlay(root: Path | None) -> None:
+    """Resolve remote packages strictly from root/<slug> (compiled AGENTS.md mode), or clear it."""
+    _PKG_OVERLAY[:] = [root] if root is not None else []
+
+
 def _ensure_remote_package(pkg_spec: str, refresh: bool = False) -> Path:
     prog = prog_name()
     repo_part, ref = _split_pkg_ref(pkg_spec, prog)
+    if _PKG_OVERLAY:
+        embedded = _PKG_OVERLAY[0] / package_slug(pkg_spec)
+        if (embedded / "agents").is_dir():
+            return embedded
+        raise SystemExit(
+            f"{prog}: package {pkg_spec!r} is not embedded in the compiled {AGENTS_MD_NAME} block "
+            f"(run '{prog} --compile')"
+        )
     local_override = os.environ.get("CONTEXT_BUNDLE_LOCAL_PKG_DIR")
     if not ref and local_override and Path(local_override).is_dir():
         lo_path = Path(local_override)
@@ -358,17 +393,8 @@ def _ensure_remote_package(pkg_spec: str, refresh: bool = False) -> Path:
         if (lo_path / "agents").is_dir():
             return lo_path
     refresh = _first_refresh(f"pkg:{pkg_spec}", refresh)
-
-    if repo_part.startswith(("http://", "https://", "git@")):
-        url = repo_part
-        slug = re.sub(r"[^A-Za-z0-9._-]+", "_", repo_part.strip("/"))
-    elif re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_part):
-        url = f"https://github.com/{repo_part}.git"
-        slug = repo_part
-    else:
-        raise SystemExit(f"{prog}: invalid package reference {pkg_spec!r}")
-
-    cdir = cache_dir_path() / "packages" / (f"{slug}@{ref}" if ref else slug)
+    url, slug = _package_url_and_slug(pkg_spec)
+    cdir = cache_dir_path() / "packages" / slug
     if cdir.is_dir() and not refresh:
         return cdir
     cdir.parent.mkdir(parents=True, exist_ok=True)

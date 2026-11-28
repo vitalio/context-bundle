@@ -26,6 +26,9 @@ class TestCLI(AgentsBundleTestCase):
         self.assertIn("context [k=v ...] [FILE ...]", rh.stdout)
         self.assertIn("--bundle <pkg>[:<name>] [k=v]", rh.stdout)
         self.assertIn("--rule <pkg>[:<name...>] [k=v]", rh.stdout)
+        for needle in ("--compile [-f SPEC] [-C DIR]", "-f, --file FILE", "Bundle Commands:", "Maintenance Commands:"):
+            with self.subTest(needle=needle):
+                self.assertEqual(rh.stdout.count(needle), 1)
         self.assertIn("local agents/ and .context.bundle", " ".join(rh.stdout.split()))
         self.assertNotIn("vitalio/agents-rules", rh.stdout)
         self.assertNotIn("--check-update", rh.stdout)
@@ -75,7 +78,13 @@ class TestCLI(AgentsBundleTestCase):
                     ],
                 )
                 shared_cols = set()
-                for title in ("Commands:", "Options:", "Bundle Output Protocol:", "Environment:"):
+                for title in (
+                    "Bundle Commands:",
+                    "Maintenance Commands:",
+                    "Options:",
+                    "Bundle Output Protocol:",
+                    "Environment:",
+                ):
                     with self.subTest(section=title):
                         self.assertIn(title, sections)
                         self.assertEqual(len(sections[title]["entries"]), 1)

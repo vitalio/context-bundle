@@ -95,5 +95,29 @@ class TestIncludes(AgentsBundleTestCase):
             self.assertEqual(res_cli, [(outside.resolve(), None, None)])
 
 
+class TestCompiledAgentsMdSpans(AgentsBundleTestCase):
+    def test_read_span_strips_compiled_block_from_agents_md(self):
+        mod = self._load_bundle_module()
+        block = mod.render_compiled_block(mod.CompiledBlock({}, "file AGENTS.md", {}))
+        n_block = len(block.splitlines())
+        agents = self.tmp / "AGENTS.md"
+        agents.write_text("# User\n\nKeep me.\n\n" + block + "\n\nTail.\n", encoding="utf-8")
+        with self.subTest(case="whole file keeps only user sections"):
+            span = mod.read_span(agents, "AGENTS.md", None, None, [])
+            self.assertEqual(span.whole_text, "# User\n\nKeep me.\n\nTail.\n")
+        with self.subTest(case="slice drops block lines"):
+            span = mod.read_span(agents, "AGENTS.md", 1, n_block + 6, [])
+            self.assertEqual(sorted(span.lines), [1, 2, 3, 4, n_block + 5, n_block + 6])
+        with self.subTest(case="slice inside block is omitted"):
+            self.assertIsNone(mod.read_span(agents, "AGENTS.md", 5, 4 + n_block, []))
+        with self.subTest(case="block-only AGENTS.md is omitted"):
+            agents.write_text(block + "\n", encoding="utf-8")
+            self.assertIsNone(mod.read_span(agents, "AGENTS.md", None, None, []))
+        with self.subTest(case="other files keep marker text verbatim"):
+            other = self.tmp / "notes.md"
+            other.write_text(block + "\n", encoding="utf-8")
+            self.assertEqual(mod.read_span(other, "notes.md", None, None, []).whole_text, block + "\n")
+
+
 if __name__ == "__main__":
     unittest.main()

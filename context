@@ -21,10 +21,12 @@ import textwrap
 import time
 from pathlib import Path
 
-VERSION = "0.26.0"
+VERSION = "0.27.0"
 REPO_MARKER = "context-bundle-repo: vitalio/context-bundle"
 DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/vitalio/context-bundle/main/context"
 SPEC_FILE_NAME = ".context.bundle"
+AGENTS_MD_NAME = "AGENTS.md"
+COMPILED_FORMAT_VERSION = "1"
 PRODUCER_NAME = "vitalio/context-bundle"
 EMBEDDED_RULE_CONTEXT = '# Description: Context bundler file tree, bundle assembly, and catalog inspection\n- Context bundler & rules engine (`{cmd:context}`):\n  - Repository file tree: `{cmd:context} --tree [DIR] [-x DIR] [--max-lines N] [--max-tokens N]`\n    (use instead of `find`/`ls` for directory structure; pins `AGENTS.md`).\n  - Bundle assembly:\n    `[<upstream_cmd> | ]{cmd:context} [key=val ...] [-p "<prompt>"] [file ...]`\n    (extra `file` arguments accept globs and `path:start-end` slices).\n  - Bundle authoring & catalog inspection: run `{cmd:context} --list [pkg]` to\n    inspect available bundles, rules, and `let` parameters under `agents/`, and\n    `{cmd:context} -h` for the `.bundle` directive reference.\n'
 EMBEDDED_RULE_NAME = "context"
@@ -44,13 +46,13 @@ HELP_USAGE = (
 )
 HELP_SECTIONS = (
     (
-        "Commands:",
+        "Bundle Commands:",
         (
             (
                 "{prog} [k=v ...] [FILE ...]",
-                "Build context bundle from .context.bundle to stdout (stdin: "
-                "Key: Value preamble, task ID, or prompt; sets piped=1 on prompt; empty piped "
-                "stdin exits 2)",
+                "Build context bundle from the compiled AGENTS.md block or .context.bundle to "
+                "stdout (stdin: Key: Value preamble, task ID, or prompt; sets piped=1 on prompt; "
+                "empty piped stdin exits 2)",
             ),
             (
                 "--bundle <pkg>[:<name>] [k=v]",
@@ -66,14 +68,24 @@ HELP_SECTIONS = (
                 "--list | -l [pkg]",
                 "List bundles, rules, and built-in variables (default: local agents/ and .context.bundle)",
             ),
+            (
+                "--compile [-f SPEC] [-C DIR]",
+                "Compile .context.bundle (or SPEC) and its package rules into a delimited block "
+                "in AGENTS.md, keeping user sections; carries trust from a trusted SPEC",
+            ),
+            ("--tree [DIR] [opts]", "Print token-budgeted repository file tree to stdout"),
+        ),
+    ),
+    (
+        "Maintenance Commands:",
+        (
             ("--update-cache", "Refresh cached git packages and URL files in {cache_dir}"),
             ("--init [--force]", "Create a starter .context.bundle in the current directory"),
             (
                 "--trust [opts]",
-                "Trust current .context.bundle or revoke/list entries in {trust_file} "
-                "(options: [DIR], --revoke, --list, -C DIR)",
+                "Trust the current bundle source or revoke/list entries in {trust_file} "
+                "(options: [DIR], --revoke, --list, -C DIR, -f FILE)",
             ),
-            ("--tree [DIR] [opts]", "Print token-budgeted repository file tree to stdout"),
             (
                 "--update [--check | --force]",
                 "Self-update {prog} from GitHub (vitalio/context-bundle) or check for updates",
@@ -91,6 +103,11 @@ HELP_SECTIONS = (
                 "path:LINE slices (1-based, inclusive)",
             ),
             ("-C, --dir DIR", "Set working directory (default: piped Workdir: or cwd)"),
+            (
+                "-f, --file FILE",
+                "Bundle source: .context.bundle, AGENTS.md, or a custom .bundle file "
+                "(default: compiled AGENTS.md block, else .context.bundle)",
+            ),
             ("-v, --verbose", "Include rule provenance trace comments"),
             ("--plain", "Omit transport Bundle-* headers and JSON fragment markers"),
             ("--refresh", "Re-fetch each remote package or URL at most once per run"),
@@ -102,7 +119,7 @@ HELP_SECTIONS = (
                 "--force",
                 "Overwrite existing .context.bundle (--init) or force reinstall (--update)",
             ),
-            ("--revoke", "Revoke trust for current .context.bundle (with --trust)"),
+            ("--revoke", "Revoke trust for the current bundle source (with --trust)"),
             ("-l, --list", "List bundles/rules, or list trusted specs (with --trust)"),
             ("-V, --version", "Print version and exit 0"),
             ("-h, --help", "Print this usage and exit 0"),
@@ -1139,9 +1156,44 @@ def _split_pkg_ref(pkg_spec: str, prog: str) -> tuple[str, str]:
     return pkg_spec, ""
 
 
+def _package_url_and_slug(pkg_spec: str) -> tuple[str, str]:
+    """Return (clone URL, cache/overlay directory slug including any @ref) for a package spec."""
+    prog = prog_name()
+    repo_part, ref = _split_pkg_ref(pkg_spec, prog)
+    if repo_part.startswith(("http://", "https://", "git@")):
+        url = repo_part
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "_", repo_part.strip("/"))
+    elif re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_part):
+        url = f"https://github.com/{repo_part}.git"
+        slug = repo_part
+    else:
+        raise SystemExit(f"{prog}: invalid package reference {pkg_spec!r}")
+    return url, (f"{slug}@{ref}" if ref else slug)
+
+
+def package_slug(pkg_spec: str) -> str:
+    return _package_url_and_slug(pkg_spec)[1]
+
+
+_PKG_OVERLAY: list[Path] = []
+
+
+def set_package_overlay(root: Path | None) -> None:
+    """Resolve remote packages strictly from root/<slug> (compiled AGENTS.md mode), or clear it."""
+    _PKG_OVERLAY[:] = [root] if root is not None else []
+
+
 def _ensure_remote_package(pkg_spec: str, refresh: bool = False) -> Path:
     prog = prog_name()
     repo_part, ref = _split_pkg_ref(pkg_spec, prog)
+    if _PKG_OVERLAY:
+        embedded = _PKG_OVERLAY[0] / package_slug(pkg_spec)
+        if (embedded / "agents").is_dir():
+            return embedded
+        raise SystemExit(
+            f"{prog}: package {pkg_spec!r} is not embedded in the compiled {AGENTS_MD_NAME} block "
+            f"(run '{prog} --compile')"
+        )
     local_override = os.environ.get("CONTEXT_BUNDLE_LOCAL_PKG_DIR")
     if not ref and local_override and Path(local_override).is_dir():
         lo_path = Path(local_override)
@@ -1151,17 +1203,8 @@ def _ensure_remote_package(pkg_spec: str, refresh: bool = False) -> Path:
         if (lo_path / "agents").is_dir():
             return lo_path
     refresh = _first_refresh(f"pkg:{pkg_spec}", refresh)
-
-    if repo_part.startswith(("http://", "https://", "git@")):
-        url = repo_part
-        slug = re.sub(r"[^A-Za-z0-9._-]+", "_", repo_part.strip("/"))
-    elif re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_part):
-        url = f"https://github.com/{repo_part}.git"
-        slug = repo_part
-    else:
-        raise SystemExit(f"{prog}: invalid package reference {pkg_spec!r}")
-
-    cdir = cache_dir_path() / "packages" / (f"{slug}@{ref}" if ref else slug)
+    url, slug = _package_url_and_slug(pkg_spec)
+    cdir = cache_dir_path() / "packages" / slug
     if cdir.is_dir() and not refresh:
         return cdir
     cdir.parent.mkdir(parents=True, exist_ok=True)
@@ -2139,6 +2182,199 @@ def cmd_update_cache() -> int:
     return 1 if counts["failed"] else 0
 
 
+COMPILED_CLOSE = "<!-- /context:compiled -->"
+_OPEN_RE = re.compile(r"<!-- context:compiled v(\d+)((?: [A-Za-z0-9_.-]+=\S*)*) -->")
+_COMMENT_OPEN_RE = re.compile(r"<!-- context:(spec|bundle)(?: (\S+) (\S+))?")
+_RULE_OPEN_RE = re.compile(r"<!-- context:(rule) (\S+) (\S+) -->")
+_RULE_CLOSE = "<!-- /context:rule -->"
+_COMMENT_CLOSE = "-->"
+
+
+class CompiledBlock:
+    """Compiled AGENTS.md block: header attributes, root spec text, and embedded package files.
+
+    files maps (package slug, "agents/<path>") to the verbatim file text.
+    """
+
+    def __init__(self, attrs: dict[str, str], spec_text: str, files: dict[tuple[str, str], str]) -> None:
+        self.attrs = attrs
+        self.spec_text = spec_text
+        self.files = files
+
+
+def _fail(msg: str) -> SystemExit:
+    return SystemExit(f"{prog_name()}: {msg}")
+
+
+def _check_member(slug: str, rel: str) -> None:
+    parts = [*slug.split("/"), *rel.split("/")]
+    if (
+        not slug
+        or not rel.startswith("agents/")
+        or not rel.endswith((".md", ".bundle"))
+        or any(p in ("", ".", "..") for p in parts)
+        or any(c.isspace() for c in slug + rel)
+    ):
+        raise _fail(f"invalid embedded file path {slug} {rel}")
+
+
+def _check_content(kind: str, name: str, content: str) -> None:
+    """Reject content lines the block parser would read as markers; inline mentions are fine."""
+    for line in content.splitlines():
+        if _OPEN_RE.fullmatch(line) or line == COMPILED_CLOSE or (kind == "rule" and line == _RULE_CLOSE):
+            raise _fail(f"cannot embed {kind} {name}: content contains reserved marker line {line!r}")
+    if kind != "rule" and _COMMENT_CLOSE in content:
+        raise _fail(f"cannot embed {kind} {name}: content contains {_COMMENT_CLOSE!r}")
+
+
+def find_compiled_span(text: str, label: str = AGENTS_MD_NAME) -> tuple[int, int] | None:
+    """Return (start, end) offsets of the single compiled block (end excludes its newline)."""
+    opens: list[int] = []
+    closes: list[int] = []
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        if _OPEN_RE.fullmatch(bare):
+            opens.append(pos)
+        elif bare == COMPILED_CLOSE:
+            closes.append(pos + len(bare))
+        pos += len(line)
+    if not opens and not closes:
+        return None
+    if len(opens) != 1 or len(closes) != 1 or closes[0] < opens[0]:
+        raise _fail(f"malformed compiled block in {label}: expected exactly one opening and one closing marker")
+    return opens[0], closes[0]
+
+
+def compiled_line_range(text: str, label: str = AGENTS_MD_NAME) -> tuple[int, int] | None:
+    """Return the 1-based inclusive line range of the compiled block, or None."""
+    span = find_compiled_span(text, label)
+    if span is None:
+        return None
+    return text.count("\n", 0, span[0]) + 1, text.count("\n", 0, span[1]) + 1
+
+
+def strip_compiled_block(text: str, label: str = AGENTS_MD_NAME) -> str:
+    """Return the user-authored text around the compiled block ("" when nothing remains)."""
+    span = find_compiled_span(text, label)
+    if span is None:
+        return text
+    head = text[: span[0]].rstrip()
+    tail = text[span[1] :].lstrip("\r\n").rstrip()
+    joined = "\n\n".join(p for p in (head, tail) if p)
+    return f"{joined}\n" if joined else ""
+
+
+def replace_compiled_block(text: str, block_text: str, label: str = AGENTS_MD_NAME) -> str:
+    """Swap the compiled block in place, or append it after the user-authored text."""
+    span = find_compiled_span(text, label)
+    if span is not None:
+        return text[: span[0]] + block_text + text[span[1] :]
+    head = text.rstrip()
+    return (f"{head}\n\n" if head else "") + block_text + "\n"
+
+
+def compiled_block_digest(text: str, label: str = AGENTS_MD_NAME) -> str | None:
+    """sha256 of the compiled block only, so user-authored edits keep trust intact."""
+    span = find_compiled_span(text, label)
+    if span is None:
+        return None
+    return hashlib.sha256(text[span[0] : span[1]].encode("utf-8")).hexdigest()
+
+
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def render_compiled_block(block: CompiledBlock) -> str:
+    for k, v in block.attrs.items():
+        if not v or any(c.isspace() for c in v):
+            raise _fail(f"invalid compiled block attribute {k}={v!r}")
+    attrs = "".join(f" {k}={v}" for k, v in block.attrs.items())
+    spec_body = block.spec_text.strip("\n")
+    _check_content("spec", "root spec", spec_body)
+    out = [f"<!-- context:compiled v{COMPILED_FORMAT_VERSION}{attrs} -->", "<!-- context:spec", spec_body, _COMMENT_CLOSE]
+    for (slug, rel), content in sorted(block.files.items()):
+        _check_member(slug, rel)
+        body = content.strip("\n")
+        if rel.endswith(".bundle"):
+            _check_content("bundle", f"{slug}:{rel}", body)
+            out += [f"<!-- context:bundle {slug} {rel}", body, _COMMENT_CLOSE]
+        else:
+            _check_content("rule", f"{slug}:{rel}", body)
+            out += [f"<!-- context:rule {slug} {rel} -->", body, _RULE_CLOSE]
+    out.append(COMPILED_CLOSE)
+    return "\n".join(out)
+
+
+def parse_compiled_block(text: str, label: str = AGENTS_MD_NAME) -> CompiledBlock | None:
+    """Parse the compiled block of an AGENTS.md text; None when the text has no block."""
+    span = find_compiled_span(text, label)
+    if span is None:
+        return None
+    lines = text[span[0] : span[1]].splitlines()
+    m_open = _OPEN_RE.fullmatch(lines[0])
+    assert m_open is not None
+    if m_open.group(1) != COMPILED_FORMAT_VERSION:
+        raise _fail(
+            f"unsupported compiled block format v{m_open.group(1)} in {label} (run '{prog_name()} --compile')"
+        )
+    attrs = dict(tok.split("=", 1) for tok in m_open.group(2).split())
+    body = lines[1:-1]
+    spec_text: str | None = None
+    files: dict[tuple[str, str], str] = {}
+    i = 0
+    while i < len(body):
+        ln = body[i]
+        if not ln.strip():
+            i += 1
+            continue
+        m_comment = _COMMENT_OPEN_RE.fullmatch(ln)
+        m_rule = _RULE_OPEN_RE.fullmatch(ln)
+        if m_comment is None and m_rule is None:
+            raise _fail(f"unexpected line in compiled block of {label}: {ln!r}")
+        end_marker = _COMMENT_CLOSE if m_comment is not None else _RULE_CLOSE
+        try:
+            j = body.index(end_marker, i + 1)
+        except ValueError:
+            raise _fail(f"unterminated section {ln!r} in compiled block of {label}") from None
+        content = "\n".join(body[i + 1 : j])
+        if m_comment is not None and m_comment.group(1) == "spec":
+            if m_comment.group(2) is not None or spec_text is not None:
+                raise _fail(f"duplicate or invalid spec section in compiled block of {label}")
+            spec_text = content
+        else:
+            m_file = m_comment if m_comment is not None else m_rule
+            assert m_file is not None
+            slug, rel = m_file.group(2), m_file.group(3)
+            if slug is None or rel is None:
+                raise _fail(f"invalid section header in compiled block of {label}: {ln!r}")
+            _check_member(slug, rel)
+            if (m_comment is not None) != rel.endswith(".bundle"):
+                raise _fail(f"section kind does not match file {slug} {rel} in compiled block of {label}")
+            if (slug, rel) in files:
+                raise _fail(f"duplicate embedded file {slug} {rel} in compiled block of {label}")
+            files[(slug, rel)] = content
+        i = j + 1
+    if spec_text is None:
+        raise _fail(f"compiled block in {label} has no spec section")
+    return CompiledBlock(attrs, spec_text, files)
+
+
+def materialize_packages(block: CompiledBlock, root: Path) -> None:
+    """Write embedded package files to root/<slug>/agents/... for offline package resolution."""
+    base = root.resolve()
+    for (slug, rel), content in block.files.items():
+        _check_member(slug, rel)
+        target = (base / slug / rel).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError:
+            raise _fail(f"invalid embedded file path {slug} {rel}") from None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content + "\n", encoding="utf-8")
+
+
 _LINE_RANGE_RE = re.compile(r"^(.*?):(\d+)(?:-(\d+))?$")
 _GLOB_SKIP_DIRS = {".git", "__pycache__"}
 _HEAD_SLICE_RE = re.compile(r"^===== [$] sed -n '(\d+),(\d+)p' (.+) =====\Z")
@@ -2255,12 +2491,30 @@ class IncludeSpan:
         self.whole_text = whole_text
 
 
-def read_span(path: Path, disp: str, start: int | None, end: int | None, chain: list[str]) -> IncludeSpan:
+def read_span(
+    path: Path, disp: str, start: int | None, end: int | None, chain: list[str]
+) -> IncludeSpan | None:
+    """Read a whole file or a 1-based inclusive slice of it.
+
+    In AGENTS.md the compiled context block is dropped so only user-authored
+    lines are emitted; None means no user-authored content remains to include.
+    """
     text = path.read_text(encoding="utf-8", errors="replace")
+    block = compiled_line_range(text, label=disp) if path.name == AGENTS_MD_NAME else None
     if start is None or end is None:
+        if block is not None:
+            text = strip_compiled_block(text, label=disp)
+            if not text.strip():
+                return None
         return IncludeSpan(str(path), disp, None, None, {}, list(chain), whole_text=text)
     text_lines = text.splitlines()
-    picked = {n: text_lines[n - 1] for n in range(start, min(end, len(text_lines)) + 1)}
+    picked = {
+        n: text_lines[n - 1]
+        for n in range(start, min(end, len(text_lines)) + 1)
+        if block is None or not block[0] <= n <= block[1]
+    }
+    if block is not None and not picked:
+        return None
     return IncludeSpan(str(path), disp, start, end, picked, list(chain))
 
 
@@ -2824,7 +3078,7 @@ def _collect_spec_trust_tree(
             walk_bundle(inc_text, child_bdir, child_pkg, child_pkg_dir, child_is_ext, child_label, True)
 
     try:
-        root_text = resolved_spec.read_text(encoding="utf-8", errors="replace")
+        root_text = _spec_source_text(resolved_spec)
     except OSError:
         return local_files, external_templates, pending_commands
     walk_bundle(root_text, root_dir, None, None, False, resolved_spec.name, False)
@@ -2839,9 +3093,9 @@ def _compute_trust_digest(
     root_dir = resolved_spec.parent
     extra_locals = sorted(local_files - {resolved_spec})
     if not extra_locals and not external_templates:
-        return hashlib.sha256(resolved_spec.read_bytes()).hexdigest()
+        return hashlib.sha256(_spec_trust_bytes(resolved_spec)).hexdigest()
     h = hashlib.sha256()
-    h.update(hashlib.sha256(resolved_spec.read_bytes()).digest())
+    h.update(hashlib.sha256(_spec_trust_bytes(resolved_spec)).digest())
     for child in extra_locals:
         rel = child.relative_to(root_dir).as_posix()
         h.update(f"\0{rel}\0".encode("utf-8"))
@@ -3030,6 +3284,8 @@ def _ensure_root_spec_trusted(
     else:
         inspect_target = spec_file.name
         trust_cmd = f"{prog} --trust"
+    if resolved_spec.name not in (SPEC_FILE_NAME, AGENTS_MD_NAME):
+        trust_cmd += f" -f {shlex.quote(str(resolved_spec))}"
     raise SystemExit(
         f"{prog}: untrusted {spec_file.name} ({resolved_spec}): refusing to execute {reason} "
         f"(pending shell commands: {pending_summary}); "
@@ -3043,7 +3299,8 @@ def cmd_trust(argv: list[str] | None = None) -> int:
     revoke = False
     list_mode = False
     work_dir: Path | None = None
-    usage_msg = f"{prog}: usage: {prog} --trust [DIR] [--revoke | --list] [-C DIR]"
+    spec_path: Path | None = None
+    usage_msg = f"{prog}: usage: {prog} --trust [DIR] [--revoke | --list] [-C DIR] [-f FILE]"
     i = 0
     while i < len(args):
         a = args[i]
@@ -3057,6 +3314,11 @@ def cmd_trust(argv: list[str] | None = None) -> int:
             if i + 1 >= len(args):
                 raise SystemExit(f"{prog}: {a} requires a directory path")
             work_dir = Path(args[i + 1]).expanduser()
+            i += 2
+        elif a in ("-f", "--file"):
+            if i + 1 >= len(args):
+                raise SystemExit(f"{prog}: {a} requires a file path")
+            spec_path = Path(args[i + 1])
             i += 2
         elif not a.startswith("-") and work_dir is None:
             work_dir = Path(a).expanduser()
@@ -3074,7 +3336,12 @@ def cmd_trust(argv: list[str] | None = None) -> int:
             sys.stdout.write(f"{digest}  {rpath}\n")
         return 0
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
-    spec_file = find_spec_file(wdir)
+    found = (
+        (_resolve_spec_path(wdir, spec_path, prog), None)
+        if spec_path is not None
+        else _default_spec_file(wdir)
+    )
+    spec_file = found[0] if found is not None else None
     if revoke:
         store = _load_trusted_store()
         candidates = (
@@ -3095,7 +3362,11 @@ def cmd_trust(argv: list[str] | None = None) -> int:
     if spec_file is None:
         sys.stderr.write(f"{prog}: {SPEC_FILE_NAME} not found in {wdir}\n")
         return 2
-    resolved, digest = trust_spec_file(spec_file)
+    overlay = _open_compiled_overlay(_compiled_block_of(spec_file))
+    try:
+        resolved, digest = trust_spec_file(spec_file)
+    finally:
+        _close_compiled_overlay(overlay)
     sys.stdout.write(f"{prog}: trusted {resolved} (sha256:{digest})\n")
     return 0
 
@@ -3608,6 +3879,101 @@ def _run_spec_command(cmd_str: str, cwd: Path) -> tuple[int, str, int]:
         return 1, f"[error running {cmd_str!r}: {exc}]", elapsed_ms
 
 
+def _compiled_block_of(path: Path) -> CompiledBlock | None:
+    return parse_compiled_block(path.read_text(encoding="utf-8", errors="replace"), label=path.name)
+
+
+def _spec_source_text(spec_file: Path) -> str:
+    """Root spec text: the compiled block's spec section, or the whole file."""
+    text = spec_file.read_text(encoding="utf-8", errors="replace")
+    block = parse_compiled_block(text, label=spec_file.name)
+    return block.spec_text if block is not None else text
+
+
+def _spec_trust_bytes(spec_file: Path) -> bytes:
+    """Bytes hashed for trust: only the compiled block when present, so user edits keep trust."""
+    raw = spec_file.read_bytes()
+    digest = compiled_block_digest(raw.decode("utf-8", errors="replace"), label=spec_file.name)
+    return digest.encode("ascii") if digest is not None else raw
+
+
+def _resolve_spec_path(wdir: Path, spec_path: Path, prog: str) -> Path:
+    cand = spec_path.expanduser()
+    cand = cand if cand.is_absolute() else wdir / cand
+    if not cand.is_file():
+        sys.stderr.write(f"{prog}: bundle source not found: {spec_path}\n")
+        raise SystemExit(2)
+    return cand.resolve()
+
+
+def _default_spec_file(wdir: Path) -> tuple[Path, CompiledBlock | None] | None:
+    """Compiled AGENTS.md block when present in wdir, else .context.bundle, else None."""
+    agents_md = wdir / AGENTS_MD_NAME
+    if agents_md.is_file():
+        block = _compiled_block_of(agents_md)
+        if block is not None:
+            return agents_md.resolve(), block
+    spec = find_spec_file(wdir)
+    return (spec, None) if spec is not None else None
+
+
+def _stale_compiled_notes(spec_file: Path, block: CompiledBlock, prog: str) -> list[str]:
+    source = block.attrs.get("source", "")
+    recorded = block.attrs.get("sha256", "")
+    src_path = spec_file.parent / source
+    if (
+        not source
+        or not recorded
+        or not src_path.is_file()
+        or not _is_within_root(src_path, spec_file.parent)
+        or file_sha256(src_path) == recorded
+    ):
+        return []
+    return [f"compiled {spec_file.name} block is stale relative to {source} (run '{prog} --compile')"]
+
+
+def _select_spec_source(
+    wdir: Path,
+    spec_path: Path | None,
+    prog: str,
+) -> tuple[Path, CompiledBlock | None, list[str]]:
+    """Pick the root bundle source: -f FILE, else compiled AGENTS.md, else .context.bundle."""
+    if spec_path is not None:
+        spec_file = _resolve_spec_path(wdir, spec_path, prog)
+        block = _compiled_block_of(spec_file)
+    else:
+        found = _default_spec_file(wdir)
+        if found is None:
+            sys.stderr.write(
+                f"{prog}: {SPEC_FILE_NAME} not found in {wdir} "
+                f"(run '{prog} --init' to create a starter template)\n"
+            )
+            raise SystemExit(2)
+        spec_file, block = found
+    notes = _stale_compiled_notes(spec_file, block, prog) if block is not None else []
+    return spec_file, block, notes
+
+
+def _open_compiled_overlay(block: CompiledBlock | None) -> tempfile.TemporaryDirectory[str] | None:
+    """Materialize embedded packages and resolve remote packages strictly from them."""
+    if block is None:
+        return None
+    tmp = tempfile.TemporaryDirectory(prefix="context-compiled-")
+    try:
+        materialize_packages(block, Path(tmp.name))
+    except BaseException:
+        tmp.cleanup()
+        raise
+    set_package_overlay(Path(tmp.name))
+    return tmp
+
+
+def _close_compiled_overlay(tmp: tempfile.TemporaryDirectory[str] | None) -> None:
+    set_package_overlay(None)
+    if tmp is not None:
+        tmp.cleanup()
+
+
 def build_bundle(
     work_dir: Path | None = None,
     extra_files: list[str] | None = None,
@@ -3621,6 +3987,7 @@ def build_bundle(
     plain: bool = False,
     spec_text: str | None = None,
     upstream: PipedInput | None = None,
+    spec_path: Path | None = None,
 ) -> tuple[str, list[str]]:
     prog = prog_name()
     if work_dir is not None:
@@ -3634,24 +4001,56 @@ def build_bundle(
         wdir = resolved_wdir
     else:
         wdir = Path.cwd().resolve()
-    spec_file = find_spec_file(wdir) if spec_text is None else None
-    if spec_text is None and spec_file is None:
-        sys.stderr.write(
-            f"{prog}: {SPEC_FILE_NAME} not found in {wdir} "
-            f"(run '{prog} --init' to create a starter template)\n"
-        )
-        raise SystemExit(2)
-
-    if spec_file is not None:
-        spec_dir = spec_file.parent
-        spec_source = spec_file.read_text(encoding="utf-8")
-        spec_label = spec_file.name
-        root_bundles = [(str(spec_file.resolve()), spec_label)]
+    block: CompiledBlock | None = None
+    spec_file: Path | None = None
+    notes: list[str] = []
+    if spec_text is None:
+        spec_file, block, notes = _select_spec_source(wdir, spec_path, prog)
+        spec_source = block.spec_text if block is not None else spec_file.read_text(encoding="utf-8")
     else:
-        spec_dir = wdir
-        spec_source = spec_text or ""
-        spec_label = SPEC_FILE_NAME
-        root_bundles = []
+        spec_source = spec_text
+    overlay = _open_compiled_overlay(block)
+    try:
+        return _assemble_bundle(
+            wdir,
+            spec_file,
+            spec_source,
+            notes,
+            extra_files=extra_files,
+            prompt_text=prompt_text,
+            refresh=refresh,
+            verbose=verbose,
+            cli_vars=cli_vars,
+            raw_argv=raw_argv,
+            piped=piped,
+            records=records,
+            plain=plain,
+            upstream=upstream,
+        )
+    finally:
+        _close_compiled_overlay(overlay)
+
+
+def _assemble_bundle(
+    wdir: Path,
+    spec_file: Path | None,
+    spec_source: str,
+    notes: list[str],
+    extra_files: list[str] | None,
+    prompt_text: str | None,
+    refresh: bool,
+    verbose: bool,
+    cli_vars: dict[str, str] | None,
+    raw_argv: list[str] | None,
+    piped: bool,
+    records: list[dict[str, object]] | None,
+    plain: bool,
+    upstream: PipedInput | None,
+) -> tuple[str, list[str]]:
+    prog = prog_name()
+    spec_dir = spec_file.parent if spec_file is not None else wdir
+    spec_label = SPEC_FILE_NAME
+    root_bundles = [(str(spec_file.resolve()), spec_label)] if spec_file is not None else []
     effective_cli_vars: dict[str, str] = dict(cli_vars or {})
     external_chains: dict[tuple[str, ...], str] = {}
     session_vars: dict[str, str] = dict(effective_cli_vars)
@@ -3675,7 +4074,7 @@ def build_bundle(
     boundary = secrets.token_hex(16)
     fragment_boundary = None if plain else boundary
     section_blocks: list[str] = []
-    warnings: list[str] = []
+    warnings: list[str] = list(notes)
     pending_rules: list[tuple[str, str, str, list[str]]] = []
     middle_items: list[tuple[str, object]] = []
     spec_prompts: list[tuple[str, list[str]]] = []
@@ -3775,7 +4174,9 @@ def build_bundle(
                 bundle_label=ext_label,
             )
             for p, start, end in slices:
-                middle_items.append(("span", read_span(p, display_path(p, spec_dir), start, end, entry_chain)))
+                span_item = read_span(p, display_path(p, spec_dir), start, end, entry_chain)
+                if span_item is not None:
+                    middle_items.append(("span", span_item))
         elif kind == "prompt":
             spec_prompts.append((val, entry_chain))
 
@@ -3788,7 +4189,9 @@ def build_bundle(
             warnings.append(f"missing file: {clean}")
             continue
         for p, start, end in slices:
-            middle_items.append(("span", read_span(p, display_path(p, spec_dir), start, end, [])))
+            span_item = read_span(p, display_path(p, spec_dir), start, end, [])
+            if span_item is not None:
+                middle_items.append(("span", span_item))
 
     spec_rules = [
         r for r in spec_rules
@@ -3976,6 +4379,7 @@ def cmd_bundle(
     refresh = False
     verbose = False
     plain = env_plain()
+    spec_path: Path | None = None
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -3993,6 +4397,11 @@ def cmd_bundle(
                 raise SystemExit(f"{prog}: {a} requires an argument")
             prompt_parts.append(argv[i + 1])
             i += 2
+        elif a in ("-f", "--file"):
+            if i + 1 >= len(argv):
+                raise SystemExit(f"{prog}: {a} requires a file path")
+            spec_path = Path(argv[i + 1])
+            i += 2
         elif a in ("-C", "--dir"):
             if i + 1 >= len(argv):
                 raise SystemExit(f"{prog}: {a} requires a directory path")
@@ -4007,6 +4416,9 @@ def cmd_bundle(
         else:
             extra_files.append(a)
             i += 1
+
+    if bundle_target is not None and spec_path is not None:
+        raise SystemExit(f"{prog}: -f/--file cannot be combined with --bundle")
 
     piped_workdir: str | None = None
     has_piped_prompt = False
@@ -4048,10 +4460,217 @@ def cmd_bundle(
         plain=plain,
         spec_text=None if bundle_target is None else f"bundle {shlex.quote(bundle_target)}",
         upstream=upstream,
+        spec_path=spec_path,
     )
     for w in warnings:
         sys.stderr.write(f"{prog}: warning: {w}\n")
     sys.stdout.write(body)
+    return 0
+
+
+_URL_PREFIXES = ("http://", "https://", "file://")
+
+
+class _PackageCollector:
+    """Collect every package .md/.bundle file reachable from a spec across all if/else branches.
+
+    Template placeholders in targets become wildcards, so dynamic targets such as
+    role/{role:} embed every matching package item.
+    """
+
+    def __init__(self, spec_dir: Path, prog: str) -> None:
+        self.spec_dir = spec_dir
+        self.prog = prog
+        self.files: dict[tuple[str, str], str] = {}
+        self.visited: set[str] = set()
+
+    def fail(self, msg: str) -> SystemExit:
+        return SystemExit(f"{self.prog}: cannot compile: {msg}")
+
+    def embed(self, pkg_id: str, pkg_dir: Path, path: Path) -> None:
+        if _is_local_path_spec(pkg_id) or Path(pkg_id).is_absolute():
+            return
+        rel = path.resolve().relative_to(pkg_dir.resolve()).as_posix()
+        if not rel.startswith("agents/"):
+            raise self.fail(f"package file {pkg_id}:{rel} is outside agents/")
+        self.files[(package_slug(pkg_id), rel)] = path.read_text(encoding="utf-8", errors="replace")
+
+    def agents_file(self, pkg_dir: Path, key: str, suffix: str) -> Path:
+        root = pkg_dir / "agents"
+        cand = root / f"{key}{suffix}"
+        if cand.is_file():
+            return cand
+        for p in sorted(root.rglob(f"*{suffix}")):
+            if p.relative_to(root).with_suffix("").as_posix().lower() == key:
+                return p
+        raise self.fail(f"package file for {key!r} not found in {pkg_dir}")
+
+    def walk(self, text: str, bundle_dir: Path, default_pkg: str | None, pkg_dir: Path | None) -> None:
+        def visit(nodes: list[tuple[str, object]]) -> None:
+            for n_kind, payload in nodes:
+                if n_kind == "if_chain":
+                    for _cond, _trace, body in payload:  # type: ignore[misc]
+                        visit(body)
+                    continue
+                line = RULE_VAR_RE.sub("*", str(payload)).strip()
+                if not line.startswith(("bundle ", "rule ")):
+                    continue
+                try:
+                    parts = shlex.split(line)
+                except ValueError as exc:
+                    raise self.fail(f"invalid line {line!r}: {exc}") from None
+                targets, _vars = _parse_rule_directive_tokens(parts[1:], self.prog)
+                if parts[0] == "bundle":
+                    self.bundle(targets[0], bundle_dir, default_pkg, pkg_dir)
+                else:
+                    for target in targets:
+                        self.rule(target, bundle_dir, default_pkg, pkg_dir)
+
+        visit(parse_bundle_ast(text, self.prog))
+
+    def bundle(self, target: str, bundle_dir: Path, default_pkg: str | None, pkg_dir: Path | None) -> None:
+        if target.startswith(_URL_PREFIXES):
+            raise self.fail(f"URL bundle {target!r} cannot be embedded")
+        lookup = _qualify_nested_target(target, self.spec_dir, bundle_dir, default_pkg, pkg_dir, self.prog, kind="bundle")
+        if "*" in lookup:
+            pkg_id, item = _parse_target_spec(
+                lookup, default_pkg=default_pkg, allow_repo_shorthand=True, work_dir=self.spec_dir, kind="bundle"
+            )
+            if pkg_id in ("__file__", "__url__") or "*" in pkg_id:
+                raise self.fail(f"templated bundle target {target!r} must name a package item")
+            _, bundles = _load_package_from_dir(_resolve_package_dir(pkg_id, work_dir=self.spec_dir))
+            keys = fnmatch.filter(bundles, item)
+            if not keys:
+                raise self.fail(f"no bundles match {target!r} in package {pkg_id!r}")
+            for key in keys:
+                self.bundle(f"{pkg_id}:{key}", self.spec_dir, None, None)
+            return
+        canonical, body, child_pkg, child_pkg_dir, child_bdir = _resolve_bundle_context(
+            lookup, work_dir=self.spec_dir, default_pkg=default_pkg
+        )
+        if canonical in self.visited:
+            return
+        self.visited.add(canonical)
+        if child_pkg is not None and child_pkg_dir is not None:
+            ik = canonical.rsplit(":", 1)[1]
+            bfile = _find_bundle_file_in_pkg(child_pkg_dir, ik)
+            if bfile is None:
+                rel_match = _resolve_package_rel_file(child_pkg_dir, ik, (".bundle",))
+                bfile = rel_match[1] if rel_match is not None else None
+            if bfile is None:
+                raise self.fail(f"bundle file for {canonical!r} not found")
+            self.embed(child_pkg, child_pkg_dir, bfile)
+        self.walk(body, child_bdir if child_bdir is not None else self.spec_dir, child_pkg, child_pkg_dir)
+
+    def rule(self, target: str, bundle_dir: Path, default_pkg: str | None, pkg_dir: Path | None) -> None:
+        if target.startswith(_URL_PREFIXES):
+            raise self.fail(f"URL rule {target!r} cannot be embedded")
+        qual = _qualify_nested_target(target, self.spec_dir, bundle_dir, default_pkg, pkg_dir, self.prog, kind="rule")
+        pkg_id, item = _parse_target_spec(
+            qual, default_pkg=default_pkg, allow_repo_shorthand=True, work_dir=self.spec_dir, kind="rule"
+        )
+        if pkg_id == "__url__":
+            raise self.fail(f"URL rule {target!r} cannot be embedded")
+        if pkg_id == "__file__" or _is_local_path_spec(pkg_id) or Path(pkg_id).is_absolute():
+            return
+        if "*" in pkg_id:
+            raise self.fail(f"templated rule target {target!r} must name a package")
+        rule_dir = _resolve_package_dir(pkg_id, work_dir=self.spec_dir)
+        rules, _ = _load_package_from_dir(rule_dir)
+        if "*" in item:
+            keys = fnmatch.filter(rules, item)
+            if not keys:
+                raise self.fail(f"no rules match {target!r} in package {pkg_id!r}")
+        else:
+            is_shorthand = _is_repo_shorthand_spec(qual.strip()) and pkg_id == qual.strip()
+            key = _match_rule_in_dict(item, rules, repo_shorthand=is_shorthand)
+            if key is None:
+                raw_item = qual.split(":", 1)[1].strip() if ":" in qual else item
+                rel_match = None if is_shorthand else _resolve_package_rel_file(rule_dir, raw_item, (".md",))
+                if rel_match is None:
+                    raise self.fail(f"unknown rule {item!r} in package {pkg_id!r}")
+                self.embed(pkg_id, rule_dir, rel_match[1])
+                return
+            keys = [key]
+        for key in keys:
+            self.embed(pkg_id, rule_dir, self.agents_file(rule_dir, key, ".md"))
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    mode = (path.stat().st_mode & 0o777) if path.exists() else 0o644
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def cmd_compile(argv: list[str]) -> int:
+    """Compile .context.bundle (or -f SPEC) into the delimited block of DIR/AGENTS.md."""
+    prog = prog_name()
+    usage = f"{prog}: usage: {prog} --compile [-f SPEC] [-C DIR]"
+    work_dir: Path | None = None
+    spec_path: Path | None = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-f", "--file", "-C", "--dir"):
+            if i + 1 >= len(argv):
+                raise SystemExit(f"{prog}: {a} requires a path")
+            if a in ("-f", "--file"):
+                spec_path = Path(argv[i + 1])
+            else:
+                work_dir = Path(argv[i + 1]).expanduser()
+            i += 2
+        else:
+            raise SystemExit(usage)
+    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
+    if not wdir.is_dir():
+        sys.stderr.write(f"{prog}: directory not found: {wdir}\n")
+        return 2
+    if spec_path is not None:
+        source = _resolve_spec_path(wdir, spec_path, prog)
+    else:
+        found = find_spec_file(wdir)
+        if found is None:
+            sys.stderr.write(f"{prog}: {SPEC_FILE_NAME} not found in {wdir}\n")
+            return 2
+        source = found
+    if source.parent != wdir:
+        sys.stderr.write(f"{prog}: compile source must be in {wdir}: {source}\n")
+        return 2
+    spec_text = source.read_text(encoding="utf-8")
+    if source.name == AGENTS_MD_NAME or find_compiled_span(spec_text, label=source.name) is not None:
+        sys.stderr.write(f"{prog}: cannot compile {source.name}: pass a .bundle spec, not a compiled block\n")
+        return 2
+    source_trusted = is_spec_trusted(source)
+    collector = _PackageCollector(wdir, prog)
+    collector.walk(spec_text, wdir, None, None)
+    block = CompiledBlock({"source": source.name, "sha256": file_sha256(source)}, spec_text, collector.files)
+    block_text = render_compiled_block(block)
+    agents_md = wdir / AGENTS_MD_NAME
+    current = agents_md.read_text(encoding="utf-8") if agents_md.is_file() else ""
+    _write_atomic(agents_md, replace_compiled_block(current, block_text, label=agents_md.name))
+    sys.stdout.write(
+        f"{prog}: compiled {source.name} into {agents_md} ({len(collector.files)} embedded package files)\n"
+    )
+    if source_trusted:
+        overlay = _open_compiled_overlay(block)
+        try:
+            resolved, digest = trust_spec_file(agents_md)
+        finally:
+            _close_compiled_overlay(overlay)
+        sys.stdout.write(f"{prog}: trusted {resolved} (sha256:{digest})\n")
+    else:
+        sys.stderr.write(
+            f"{prog}: warning: {source.name} is not trusted; run '{prog} --trust' "
+            f"to allow shell commands from {AGENTS_MD_NAME}\n"
+        )
     return 0
 
 
@@ -4254,6 +4873,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_init(force=force)
     if args and args[0] == "--trust":
         return cmd_trust(args[1:])
+    if args and args[0] == "--compile":
+        return cmd_compile(args[1:])
     if args and args[0] == "--tree":
         return cmd_tree(args[1:])
     if args and args[0] == "--update":

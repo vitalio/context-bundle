@@ -22,6 +22,9 @@ composes cleanly in Unix pipelines.
 - **Standalone bundle & rule inspection:** render remote or local bundles and
   rules directly from `agents/` without a local `.context.bundle`, and browse
   package catalogs and parameters via `context --list`.
+- **Self-contained compiled `AGENTS.md` (`--compile`):** embed the resolved
+  spec and every reachable package rule into a delimited `AGENTS.md` block
+  that keeps user sections intact and builds role-filtered bundles offline.
 - **Token-budgeted repository file tree (`--tree`):** print a compact tree with
   `AGENTS.md` pinning, `-x/--exclude` filtering, large/dense file byte sizes,
   automatic deep-directory collapsing, and total line/byte summaries.
@@ -84,6 +87,15 @@ context --rule vitalio/agents-rules:release/single-file-build
 context --update-cache
 ```
 
+Compile a self-contained `AGENTS.md` once, then build role-filtered bundles
+offline or force the original spec:
+
+```bash
+context --compile
+context role=work > bundle.txt
+context -f .context.bundle role=work > bundle.txt
+```
+
 Print a token-budgeted repository file tree:
 
 ```bash
@@ -97,13 +109,14 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 
 | Command | Description |
 | :--- | :--- |
-| `context [k=v ...] [-p TEXT] [FILE ...]` | Build context bundle from `.context.bundle` to `stdout` (`stdin`: `Key: Value` preamble, task ID, or prompt; sets `piped=1` on prompt; empty piped `stdin` exits `2`) |
+| `context [k=v ...] [-p TEXT] [FILE ...]` | Build context bundle from the compiled `AGENTS.md` block or `.context.bundle` to `stdout` (`stdin`: `Key: Value` preamble, task ID, or prompt; sets `piped=1` on prompt; empty piped `stdin` exits `2`) |
 | `context --bundle <pkg>[:<name>] [k=v]` | Render a bundle's rules, files, commands, and prompts from `agents/` in the regular bundle format without `.context.bundle` (reads no `stdin`; honors `-C`, `-p`, `--plain`, `-v`, `--refresh`) |
 | `context --rule <pkg>[:<name...>] [k=v]` | Render one or more rules from `agents/` (`<owner>/<repo>[@ref][:<name\|path>]`, `./path`, or URL) to `stdout` |
 | `context --list \| -l [pkg]` | List bundles, rules, and built-in variables (default: local `agents/` and `.context.bundle`) |
 | `context --update-cache` | Refresh cached git packages and URL files in `~/.cache/context-bundle` |
 | `context --init [--force]` | Create a starter `.context.bundle` in the current directory |
-| `context --trust [opts]` | Trust current `.context.bundle` or revoke/list entries in `${XDG_STATE_HOME:-~/.local/state}/context-bundle/trusted.json` (options: `[DIR]`, `--revoke`, `--list`, `-C DIR`) |
+| `context --trust [opts]` | Trust the current bundle source or revoke/list entries in `${XDG_STATE_HOME:-~/.local/state}/context-bundle/trusted.json` (options: `[DIR]`, `--revoke`, `--list`, `-C DIR`, `-f FILE`) |
+| `context --compile [-f SPEC] [-C DIR]` | Compile `.context.bundle` (or `SPEC`) and its package rules into a delimited block in `AGENTS.md`, keeping user sections; carries trust from a trusted `SPEC` |
 | `context --tree [DIR] [opts]` | Print token-budgeted repository file tree to `stdout` |
 | `context --update [--check \| --force]` | Self-update `context` from GitHub (`vitalio/context-bundle`) or check for updates |
 | `context --uninstall` | Remove installed `context` binary and package cache (`~/.cache/context-bundle`) |
@@ -115,6 +128,7 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | `-p, --prompt TEXT` | Append prompt text to the Prompt section |
 | `FILE ...` | Extra files to include; accepts globs (`*`, `?`, `[`, `**`) and `path:START-END` or `path:LINE` slices (1-based, inclusive) |
 | `-C, --dir DIR` | Set working directory (default: piped `Workdir:` or cwd) |
+| `-f, --file FILE` | Bundle source: `.context.bundle`, `AGENTS.md`, or a custom `.bundle` file (default: compiled `AGENTS.md` block, else `.context.bundle`) |
 | `-v, --verbose` | Include rule provenance trace comments |
 | `--plain` | Omit transport `Bundle-*` headers and JSON fragment markers |
 | `--refresh` | Re-fetch each remote package or URL at most once per run |
@@ -123,7 +137,7 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | `--max-tokens N` | Approximate token budget for `--tree` (default: `1600`) |
 | `--check` | Check if a newer version is available without installing (with `--update`) |
 | `--force` | Overwrite existing `.context.bundle` (`--init`) or force reinstall (`--update`) |
-| `--revoke` | Revoke trust for current `.context.bundle` (with `--trust`) |
+| `--revoke` | Revoke trust for the current bundle source (with `--trust`) |
 | `-l, --list` | List bundles/rules, or list trusted specs (with `--trust`) |
 | `-V, --version` | Print version and exit `0` |
 | `-h, --help` | Print usage and exit `0` |
@@ -153,7 +167,7 @@ bundle vitalio/agents-rules:adapters/todo-md
 
 file AGENTS.md
 if role=work
-    file {todo_md.files:}
+    file docs/adr/*.md
 
 cmd context --tree -x archive_dir
 cmd git status -sb
@@ -192,7 +206,7 @@ order:
   `===== $ sed -n 'START,ENDp' <path> =====` section with fragment name
   `<path>:START-END`, and overlapping or whole-file spans are merged at first
   occurrence. Empty `file` after variable expansion (such as
-  `file {todo_md.files:}` when unset) is a no-op.
+  `file {extra_files:}` when unset) is a no-op.
 - `cmd <shell command>` runs a command in `Workdir` and includes its output.
   Every command in `cmd`, `let <k>=$(<cmd>)`, or `file $(<cmd>)` (including
   `context --tree`, across the root spec, local child bundles, and referenced
@@ -217,6 +231,36 @@ order:
   Python-style indented blocks without trailing colons or `endif`. Variable
   names in `if`, `let`, `export`, and `{name:default}` support dot-separated
   producer namespaces (`<owner>.<repo>.<key>` and `<repo>.<key>`).
+
+## Compiled `AGENTS.md` (`--compile`)
+
+`context --compile [-f SPEC] [-C DIR]` resolves `.context.bundle` (or `SPEC`)
+once and writes a self-contained block into `DIR/AGENTS.md`:
+
+- The block sits between `<!-- context:compiled v1 ... -->` and
+  `<!-- /context:compiled -->` and records the source name and `sha256`.
+  Everything outside it stays user-authored and survives recompilation; a
+  missing block is appended at the end of the file.
+- It embeds the root spec verbatim plus every package `agents/*.md` and
+  `agents/*.bundle` file reachable through any `if`/`else` branch. Template
+  targets such as `rule role/{role:}` embed every matching item, so `role=...`
+  still filters rules at bundle time. Rule bodies stay readable Markdown;
+  the spec and bundles live in HTML comments.
+- `context` prefers the compiled block in `AGENTS.md` over `.context.bundle`
+  and then resolves packages only from the block, without network or cache
+  access. Local `./...` bundles, rules, and `file` directives still read the
+  repository; URL targets cannot be embedded and fail the compile.
+- `-f, --file FILE` selects the source explicitly: `.context.bundle`,
+  `AGENTS.md`, or any custom `.bundle` file.
+- `file AGENTS.md` emits only the user-authored sections and is omitted when
+  nothing else remains.
+- A `stderr` warning flags a block whose recorded `sha256` no longer matches
+  its source; rerun `context --compile`.
+- Trust covers only the compiled block, so editing user sections keeps it.
+  `--compile` carries trust over only from a trusted source; otherwise run
+  `context --trust` after reviewing the block.
+
+Design rationale: `docs/adr/0001-compiled-agents-md.md`.
 
 ## Bundle Output Protocol & Piped Input
 
@@ -257,7 +301,7 @@ the assembled body sections (`===== Rules =====`,
   to `.` and `-` to `_` so non-transport headers populate both
   `<owner>.<repo>.<key_lower>` (for example `vitalio.todo_md.task`) and the
   unambiguous short alias `<repo>.<key_lower>` (`todo_md.task`,
-  `todo_md.prefix`, `todo_md.status`, `todo_md.title`, `todo_md.files`,
+  `todo_md.prefix`, `todo_md.status`, `todo_md.title`,
   `todo_md.role`) while rejecting duplicate producer names in the same
   pipeline. A single-token body sets `task=<ID>` (or `<producer>.task=<ID>`),
   any remaining body text is prepended to the prompt, and built-in `piped=1` is

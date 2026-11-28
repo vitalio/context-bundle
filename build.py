@@ -22,9 +22,11 @@ MODULE_ORDER = [
     "core.py",
     "tree.py",
     "rules_engine.py",
+    "agents_md.py",
     "includes.py",
     "upstream.py",
     "bundle.py",
+    "compile.py",
     "cli.py",
 ]
 
