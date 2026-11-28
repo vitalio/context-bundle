@@ -1,3 +1,14 @@
+# ✅ [DONE] F45: Replace bare bundle/rule subcommands with --bundle/--rule and show '{prog} [k=v ...] [FILE ...]' in Commands: — *2026-11-28, Verified --bundle/--rule CLI cutover and {prog} default command prefix in v0.26.0*
+
+- Depends on: F42, F44
+- Bump: `MINOR`
+- Replace bare positional `bundle` and `rule` subcommands with `--bundle` and `--rule` in `src/cli.py` and `src/header.py`:
+  - Route `args[0] == "--bundle"` (usage: `{prog} --bundle <pkg>[:<name>] [k=v] [-C DIR] [-p TEXT] [--plain] [-v] [--refresh]`) and `args[0] == "--rule"` in `main()` (`src/cli.py`).
+  - When `args[0]` is bare `"bundle"` or `"rule"`, fail with exit code `2` and `f"{prog}: unknown bare command '{args[0]}'; did you mean '--{args[0]}'?"` so every non-default command uses the `--<command>` flag contract.
+- Update `HELP_USAGE` and `HELP_SECTIONS` in `src/header.py`:
+  - In `Commands:`, prefix the bare default invocation row with `{prog}` (`"{prog} [k=v ...] [FILE ...]"`) per `agents/cli/help.md`, and update the subcommand rows to `"--bundle <pkg>[:<name>] [k=v]"` and `"--rule <pkg>[:<name...>] [k=v]"`.
+- Update `README.md`, `AGENTS.md`, and unit tests in `tests/test_cli.py`, `tests/test_core.py`, `tests/test_rules_engine.py`, and `tests/test_bundle.py`, rebuild `./context` via `python3 build.py`, and verify `python3 build.py --check`.
+
 # ✅ [DONE] F44: Remove hardcoded DEFAULT_RULES_PKG (vitalio/agents-rules) and resolve root targets without hidden package fallback — *2026-11-28, Removed hardcoded DEFAULT_RULES_PKG, resolved root targets via explicit packages/paths or local agents/, disabled intra-package repo-shorthand fallback, passed GIT_TERMINAL_PROMPT=0 and DEVNULL stdin to git clone, updated --list/--init, and tracked local package bundles in trusted.json.*
 
 - Depends on: D1
