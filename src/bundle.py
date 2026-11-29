@@ -47,6 +47,7 @@ from src.rules_engine import (
     _render_rule_vars,
     _resolve_bundle_context,
     _resolve_package_rel_file,
+    _sync_builtin_aliases,
     builtin_vars,
     collect_directive_items,
     env_vars,
@@ -80,6 +81,8 @@ def default_spec_template(prog: str | None = None) -> str:
         "#   prompt <text>",
         "#   let <name>=<value>  (or let <name>=$(<shell command>); bundle-scoped)",
         "#   export <name...>  (promote to session scope and output preamble)",
+        "#   workdir <path>  (root-only target working directory)",
+        "#   mount <path...>  (root-only mounted paths for Bundle-Mount)",
         "#   if <cond> / else if <cond> / else  (4-space indented blocks)",
         "",
         "file AGENTS.md",
@@ -118,6 +121,11 @@ def _parse_export_keys(raw_args: str, source_label: str, prog: str) -> list[str]
     tokens = [tok for tok in re.split(r"[\s,]+", raw_args.strip()) if tok]
     keys: list[str] = []
     for tok in tokens:
+        if tok.startswith("."):
+            raise SystemExit(
+                f"{prog}: invalid export {tok!r} in {source_label} "
+                f"(leading-dot builtin variables are read-only)"
+            )
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", tok):
             raise SystemExit(f"{prog}: invalid variable name {tok!r} in {source_label}")
         norm = tok.lower().replace("-", "_")
@@ -672,10 +680,12 @@ def _static_inspect_root_trust_ast(
     bundle_label: str,
     work_dir: Path | None,
     prog: str,
+    inherited_vars: set[str] | None = None,
 ) -> None:
     if bool(trust_state.get("trusted")):
         return
     sim_vars = dict(bvars)
+    frozen_inherited = inherited_vars if inherited_vars is not None else set()
     if is_external:
         origin_suffix = f" in external bundle {bundle_label!r}"
     elif in_child_bundle:
@@ -711,7 +721,7 @@ def _static_inspect_root_trust_ast(
                             _ensure_root_spec_trusted(
                                 spec_file, trust_state, f"command substitution '$({cmd_str})'{origin_suffix}", prog
                             )
-                    elif not sim_vars.get(k_clean) and s:
+                    elif k_clean not in frozen_inherited and s:
                         sim_vars[k_clean] = s
             elif line.startswith("file "):
                 inc_expr = line[5:].strip()
@@ -744,17 +754,28 @@ def _parse_spec_pass(
     root_trust_state: dict[str, object] | None = None,
     prepass_only: bool = False,
     subshell_cache: dict[tuple[str, str], str] | None = None,
+    spec_dir: Path | None = None,
+    runtime_state: dict[str, object] | None = None,
+    live_session_vars: dict[str, str] | None = None,
 ) -> list[tuple[str, str, str | None, list[str]]]:
     prog = prog_name()
+    eff_spec_dir = (
+        spec_dir
+        if spec_dir is not None
+        else (
+            root_spec_file.parent
+            if root_spec_file is not None
+            else (work_dir if work_dir is not None else Path.cwd())
+        )
+    ).resolve()
+    rt_state: dict[str, object] = runtime_state if runtime_state is not None else {}
+    if "wdir" not in rt_state:
+        rt_state["wdir"] = (work_dir if work_dir is not None else eff_spec_dir).resolve()
+    cur_wdir: Path = rt_state["wdir"]  # type: ignore[assignment]
+
     caller_vars: dict[str, str] = {k: v for k, v in (cli_vars or {}).items() if v != ""}
-    active_vars: dict[str, str] = dict(caller_vars)
-    if session_vars is not None:
-        for sk, sv in session_vars.items():
-            if sv and not active_vars.get(sk):
-                active_vars[sk] = sv
-    bvars = {**builtin_vars(work_dir, piped=piped), **active_vars}
     cur_chain = list(chain) if chain else []
-    cur_bdir = bundle_dir if bundle_dir is not None else work_dir
+    cur_bdir = bundle_dir if bundle_dir is not None else eff_spec_dir
     root_label = (
         cur_chain[0]
         if (cur_chain and cur_chain[0] == SPEC_FILE_NAME)
@@ -763,6 +784,28 @@ def _parse_spec_pass(
     in_child_bundle = bool(cur_chain and cur_chain != [root_label])
     bundle_label = cur_chain[-1] if in_child_bundle else root_label
     scope_key = " -> ".join(cur_chain) if cur_chain else root_label
+
+    live_sess = live_session_vars if live_session_vars is not None else session_vars
+    inherited_vars: set[str] = set(caller_vars)
+    if in_child_bundle and live_sess is not None:
+        for sk, sv in live_sess.items():
+            if sv:
+                inherited_vars.add(sk)
+
+    active_vars: dict[str, str] = dict(caller_vars)
+    if live_sess is not None:
+        for sk, sv in live_sess.items():
+            if sv and not active_vars.get(sk):
+                active_vars[sk] = sv
+    if session_vars is not None:
+        for sk, sv in session_vars.items():
+            if sv and not active_vars.get(sk):
+                active_vars[sk] = sv
+
+    bvars = _sync_builtin_aliases(
+        builtin_vars(cur_wdir, piped=piped, spec_dir=eff_spec_dir),
+        active_vars,
+    )
     trust_state = root_trust_state if root_trust_state is not None else {}
     ast_nodes = parse_bundle_ast(text, prog)
 
@@ -775,8 +818,9 @@ def _parse_spec_pass(
             in_child_bundle,
             is_external,
             bundle_label,
-            work_dir,
+            cur_wdir,
             prog,
+            inherited_vars=inherited_vars,
         )
 
     if is_external and external_chains is not None:
@@ -791,18 +835,24 @@ def _parse_spec_pass(
 
     entries: list[tuple[str, str, str | None, list[str]]] = []
     local_exports: list[str] = []
+    local_lets: dict[str, str] = {}
+    seen_workdir_in_pass = False
 
     def promote_export(var_key: str) -> None:
         if var_key not in local_exports:
             local_exports.append(var_key)
         val = active_vars.get(var_key, "")
         if val:
-            if session_vars is not None and not session_vars.get(var_key):
+            can_write = var_key not in inherited_vars
+            if live_sess is not None and (can_write or not live_sess.get(var_key)):
+                live_sess[var_key] = val
+            if session_vars is not None and (can_write or not session_vars.get(var_key)):
                 session_vars[var_key] = val
-            if resolved_vars is not None and not resolved_vars.get(var_key):
+            if resolved_vars is not None and (can_write or not resolved_vars.get(var_key)):
                 resolved_vars[var_key] = val
 
     def exec_nodes(nodes: list[tuple[str, object]], cond_stack: list[str]) -> None:
+        nonlocal cur_wdir, seen_workdir_in_pass
         for n_kind, payload in nodes:
             if n_kind == "if_chain":
                 prior_conds: list[str] = []
@@ -828,14 +878,14 @@ def _parse_spec_pass(
                     )
                 k, v_expr = assign.split("=", 1)
                 k_clean = k.strip()
+                if k_clean.startswith("."):
+                    raise SystemExit(
+                        f"{prog}: invalid let directive in {bundle_label}: {line!r} "
+                        f"(leading-dot builtin variables are read-only)"
+                    )
                 if not VAR_NAME_RE.fullmatch(k_clean):
                     raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in {line!r}")
-                can_set = (
-                    (k_clean not in caller_vars)
-                    if not in_child_bundle
-                    else (not active_vars.get(k_clean))
-                )
-                if can_set:
+                if k_clean not in inherited_vars:
                     s_expr = v_expr.strip()
                     if s_expr.startswith("$(") and s_expr.endswith(")") and len(s_expr) >= 3:
                         inner_cmd = s_expr[2:-1].strip()
@@ -845,24 +895,89 @@ def _parse_spec_pass(
                             )
                     val = _eval_dynamic_expr(
                         v_expr,
-                        work_dir=work_dir,
+                        work_dir=cur_wdir,
                         subshell_cache=subshell_cache,
                         scope_key=scope_key,
                     )
                     if val:
+                        local_lets[k_clean] = val
                         active_vars[k_clean] = val
                         bvars[k_clean] = val
                         if not in_child_bundle:
-                            caller_vars[k_clean] = val
+                            if live_sess is not None:
+                                live_sess[k_clean] = val
                             if session_vars is not None:
                                 session_vars[k_clean] = val
                             if resolved_vars is not None and k_clean in local_exports:
                                 resolved_vars[k_clean] = val
                         elif k_clean in local_exports:
-                            if session_vars is not None and not session_vars.get(k_clean):
+                            if live_sess is not None:
+                                live_sess[k_clean] = val
+                            if session_vars is not None:
                                 session_vars[k_clean] = val
-                            if resolved_vars is not None and not resolved_vars.get(k_clean):
+                            if resolved_vars is not None:
                                 resolved_vars[k_clean] = val
+            elif line == "workdir" or line.startswith("workdir "):
+                if in_child_bundle or is_external:
+                    raise SystemExit(
+                        f"{prog}: 'workdir' directive is only allowed in root {SPEC_FILE_NAME} "
+                        f"(found in {bundle_label}): {line!r}"
+                    )
+                if seen_workdir_in_pass:
+                    raise SystemExit(
+                        f"{prog}: duplicate 'workdir' directive in {bundle_label}: {line!r} "
+                        f"(only one 'workdir' directive is allowed)"
+                    )
+                seen_workdir_in_pass = True
+                try:
+                    parts = shlex.split(line)
+                except ValueError as exc:
+                    raise SystemExit(f"{prog}: invalid workdir directive in {bundle_label}: {line!r}: {exc}")
+                if len(parts) != 2 or not parts[1].strip():
+                    raise SystemExit(
+                        f"{prog}: invalid workdir directive in {bundle_label}: {line!r} (expected 'workdir <path>')"
+                    )
+                raw_wpath = parts[1].strip()
+                cand_wdir = Path(raw_wpath).expanduser()
+                cand_wdir = cand_wdir.resolve() if cand_wdir.is_absolute() else (eff_spec_dir / cand_wdir).resolve()
+                if not cand_wdir.exists():
+                    raise SystemExit(f"{prog}: workdir directory not found: {raw_wpath} (resolved to {cand_wdir})")
+                if not cand_wdir.is_dir():
+                    raise SystemExit(f"{prog}: workdir path is not a directory: {raw_wpath} (resolved to {cand_wdir})")
+                cur_wdir = cand_wdir
+                rt_state["wdir"] = cand_wdir
+                new_bvars = builtin_vars(cand_wdir, piped=piped, spec_dir=eff_spec_dir)
+                bvars[".workdir"] = new_bvars[".workdir"]
+                bvars[".dir"] = new_bvars[".dir"]
+                if ".vcs" not in caller_vars and "vcs" not in caller_vars:
+                    bvars[".vcs"] = new_bvars[".vcs"]
+                    bvars["vcs"] = new_bvars["vcs"]
+                if not prepass_only:
+                    entries.append(("workdir", str(cand_wdir), cond_expr, list(cur_chain)))
+            elif line == "mount" or line.startswith("mount "):
+                if in_child_bundle or is_external:
+                    raise SystemExit(
+                        f"{prog}: 'mount' directive is only allowed in root {SPEC_FILE_NAME} "
+                        f"(found in {bundle_label}): {line!r}"
+                    )
+                try:
+                    parts = shlex.split(line)
+                except ValueError as exc:
+                    raise SystemExit(f"{prog}: invalid mount directive in {bundle_label}: {line!r}: {exc}")
+                if len(parts) < 2:
+                    raise SystemExit(
+                        f"{prog}: invalid mount directive in {bundle_label}: {line!r} (expected 'mount <path...>')"
+                    )
+                for raw_mpath in parts[1:]:
+                    clean_m = raw_mpath.strip()
+                    if not clean_m:
+                        continue
+                    cand_m = Path(clean_m).expanduser()
+                    cand_m = cand_m.resolve() if cand_m.is_absolute() else (eff_spec_dir / cand_m).resolve()
+                    if not cand_m.exists():
+                        raise SystemExit(f"{prog}: mount path not found: {clean_m} (resolved to {cand_m})")
+                    if not prepass_only:
+                        entries.append(("mount", str(cand_m), cond_expr, list(cur_chain)))
             elif line == "file" or line.startswith("file "):
                 if prepass_only:
                     continue
@@ -878,18 +993,17 @@ def _parse_spec_pass(
                         )
                 resolved_inc = _eval_dynamic_expr(
                     inc_expr,
-                    work_dir=work_dir,
+                    work_dir=cur_wdir,
                     subshell_cache=subshell_cache,
                     scope_key=scope_key,
                 )
                 for clean_item in _split_file_items(resolved_inc, is_dyn):
-                    if work_dir is not None:
-                        _expand_include(
-                            work_dir,
-                            clean_item,
-                            root_dir=work_dir,
-                            bundle_label=bundle_label if is_external else None,
-                        )
+                    _expand_include(
+                        cur_wdir,
+                        clean_item,
+                        root_dir=cur_wdir,
+                        bundle_label=bundle_label if is_external else None,
+                    )
                     entries.append(("file", clean_item, cond_expr, list(cur_chain)))
             elif line == "cmd" or line.startswith("cmd "):
                 cmd_str = line[len("cmd") :].strip()
@@ -905,16 +1019,16 @@ def _parse_spec_pass(
                 eff_vmap = {**active_vars, **vmap, **caller_vars}
                 var_tokens = [f"{k}={v}" for k, v in eff_vmap.items()]
                 for tgt in targets:
-                    new_tgt = _qualify_nested_target(tgt, work_dir, cur_bdir, default_pkg, pkg_dir, prog, kind="rule")
+                    new_tgt = _qualify_nested_target(tgt, eff_spec_dir, cur_bdir, default_pkg, pkg_dir, prog, kind="rule")
                     single_line = shlex.join(["rule", new_tgt, *var_tokens])
                     entries.append(("directive", single_line, cond_expr, list(cur_chain)))
             elif line == "bundle" or line.startswith("bundle "):
                 parts = shlex.split(line)
                 target, _excls, vmap = _parse_directive_tokens(parts[1:], prog)
-                lookup_target = _qualify_nested_target(target, work_dir, cur_bdir, default_pkg, pkg_dir, prog, kind="bundle")
+                lookup_target = _qualify_nested_target(target, eff_spec_dir, cur_bdir, default_pkg, pkg_dir, prog, kind="bundle")
                 canonical_bundle, inc_text, child_pkg, child_pkg_dir, child_bdir = _resolve_bundle_context(
                     lookup_target,
-                    work_dir=work_dir,
+                    work_dir=eff_spec_dir,
                     refresh=refresh,
                     default_pkg=default_pkg,
                 )
@@ -926,10 +1040,10 @@ def _parse_spec_pass(
                     canonical_bundle,
                     child_pkg,
                     child_bdir,
-                    work_dir,
+                    eff_spec_dir,
                     parent_is_external=is_external,
                 )
-                merged_cli = {**active_vars, **vmap, **caller_vars}
+                merged_cli = {**(live_sess or {}), **local_lets, **vmap, **caller_vars}
                 sub_resolved: dict[str, str] = {}
                 child_chain_label = (
                     lookup_target
@@ -943,7 +1057,7 @@ def _parse_spec_pass(
                 child_chain = [*cur_chain, child_chain_label]
                 for sub_kind, sub_val, sub_cond, sub_chain in _parse_spec_pass(
                     inc_text,
-                    work_dir=work_dir,
+                    work_dir=cur_wdir,
                     cli_vars=merged_cli,
                     refresh=refresh,
                     resolved_vars=sub_resolved,
@@ -960,15 +1074,21 @@ def _parse_spec_pass(
                     root_trust_state=trust_state,
                     prepass_only=prepass_only,
                     subshell_cache=subshell_cache,
+                    spec_dir=eff_spec_dir,
+                    runtime_state=rt_state,
+                    live_session_vars=live_sess,
                 ):
                     comb_cond = " ".join(c for c in (cond_expr, sub_cond) if c) or None
                     entries.append((sub_kind, sub_val, comb_cond, sub_chain))
+                cur_wdir = rt_state["wdir"]  # type: ignore[assignment]
                 for rk, rv in sub_resolved.items():
                     if not rv:
                         continue
                     if not active_vars.get(rk):
                         active_vars[rk] = rv
                         bvars[rk] = rv
+                    if live_sess is not None and not live_sess.get(rk):
+                        live_sess[rk] = rv
                     if resolved_vars is not None and not resolved_vars.get(rk):
                         resolved_vars[rk] = rv
                     if session_vars is not None and not session_vars.get(rk):
@@ -988,7 +1108,7 @@ def _parse_spec_pass(
             else:
                 raise SystemExit(
                     f"{prog}: invalid line in {bundle_label}: {line!r} (expected 'bundle ...', 'rule ...', "
-                    f"'file ...', 'cmd ...', 'prompt ...', 'let ...', 'export ...', or 'if ...')"
+                    f"'file ...', 'cmd ...', 'prompt ...', 'let ...', 'export ...', 'workdir ...', 'mount ...', or 'if ...')"
                 )
 
     exec_nodes(ast_nodes, [])
@@ -1013,19 +1133,34 @@ def parse_spec(
     root_spec_file: Path | None = None,
     root_trust_state: dict[str, object] | None = None,
     subshell_cache: dict[tuple[str, str], str] | None = None,
+    spec_dir: Path | None = None,
+    runtime_state: dict[str, object] | None = None,
 ) -> list[tuple[str, str, str | None, list[str]]]:
+    init_cli = {k: v for k, v in (cli_vars or {}).items() if v != ""}
     eff_session: dict[str, str] = (
         session_vars
         if session_vars is not None
-        else {k: v for k, v in (cli_vars or {}).items() if v != ""}
+        else dict(init_cli)
     )
     eff_cache: dict[tuple[str, str], str] = subshell_cache if subshell_cache is not None else {}
     eff_trust: dict[str, object] = root_trust_state if root_trust_state is not None else {}
+    eff_spec_dir = (
+        spec_dir
+        if spec_dir is not None
+        else (
+            root_spec_file.parent
+            if root_spec_file is not None
+            else (work_dir if work_dir is not None else Path.cwd())
+        )
+    ).resolve()
+    rt_state: dict[str, object] = runtime_state if runtime_state is not None else {}
+    rt_state.setdefault("wdir", (work_dir if work_dir is not None else eff_spec_dir).resolve())
 
-    # Pass 1: session variable & export pre-pass (evaluates let, export, if/elif/else, bundle)
+    # Pass 1: session variable, export & workdir pre-pass
+    pass1_live: dict[str, str] = dict(init_cli)
     _parse_spec_pass(
         text,
-        work_dir=work_dir,
+        work_dir=rt_state["wdir"],  # type: ignore[arg-type]
         cli_vars=cli_vars,
         refresh=refresh,
         resolved_vars=resolved_vars,
@@ -1042,12 +1177,16 @@ def parse_spec(
         root_trust_state=eff_trust,
         prepass_only=True,
         subshell_cache=eff_cache,
+        spec_dir=eff_spec_dir,
+        runtime_state=rt_state,
+        live_session_vars=pass1_live,
     )
 
-    # Pass 2: declaration-order content collection with resolved session_vars from Pass 1
+    # Pass 2: declaration-order content collection with resolved session_vars and wdir from Pass 1
+    pass2_live: dict[str, str] = dict(init_cli)
     return _parse_spec_pass(
         text,
-        work_dir=work_dir,
+        work_dir=rt_state["wdir"],  # type: ignore[arg-type]
         cli_vars=cli_vars,
         refresh=refresh,
         resolved_vars=resolved_vars,
@@ -1064,6 +1203,9 @@ def parse_spec(
         root_trust_state=eff_trust,
         prepass_only=False,
         subshell_cache=eff_cache,
+        spec_dir=eff_spec_dir,
+        runtime_state=rt_state,
+        live_session_vars=pass2_live,
     )
 
 
@@ -1277,9 +1419,10 @@ def _assemble_bundle(
     session_vars: dict[str, str] = dict(effective_cli_vars)
     resolved_vars: dict[str, str] = {}
     root_trust_state: dict[str, object] = {"trusted": spec_file is None}
+    runtime_state: dict[str, object] = {"wdir": wdir}
     entries = parse_spec(
         spec_source,
-        work_dir=spec_dir,
+        work_dir=wdir,
         cli_vars=effective_cli_vars,
         refresh=refresh,
         resolved_vars=resolved_vars,
@@ -1290,7 +1433,10 @@ def _assemble_bundle(
         session_vars=session_vars,
         root_spec_file=spec_file,
         root_trust_state=root_trust_state,
+        spec_dir=spec_dir,
+        runtime_state=runtime_state,
     )
+    wdir = runtime_state["wdir"]  # type: ignore[assignment]
     session_vars.update(resolved_vars)
     boundary = secrets.token_hex(16)
     fragment_boundary = None if plain else boundary
@@ -1300,13 +1446,17 @@ def _assemble_bundle(
     middle_items: list[tuple[str, object]] = []
     spec_prompts: list[tuple[str, list[str]]] = []
     spec_exports: list[str] = []
+    spec_mounts: list[str] = []
     up_groups: dict[str, list[tuple[dict[str, object], str]]] = {
         "rules": [],
         "cmds": [],
         "files": [],
         "prompts": [],
     }
-    rule_vars = {**builtin_vars(spec_dir, piped=piped), **session_vars}
+    rule_vars = _sync_builtin_aliases(
+        builtin_vars(wdir, piped=piped, spec_dir=spec_dir),
+        session_vars,
+    )
 
     def normalize_rule_body(raw_body: str, name: str) -> str:
         return _render_rule_vars(_parse_md_text(raw_body, name)[1], rule_vars).strip()
@@ -1337,17 +1487,20 @@ def _assemble_bundle(
     for kind, val, _cond_expr, _entry_chain in entries:
         if kind == "export" and val not in spec_exports:
             spec_exports.append(val)
+        elif kind == "mount" and val not in spec_mounts:
+            spec_mounts.append(val)
 
     dynamic_vars: set[str] = {
         "role",
         "task",
         "title",
         "piped",
+        ".piped",
         *effective_cli_vars.keys(),
         *resolved_vars.keys(),
         *spec_exports,
         *(upstream.vars.keys() if upstream is not None else ()),
-    } - {"os", "vcs"}
+    } - {".os", ".vcs", ".workdir", ".dir", "os", "vcs"}
 
     spec_rules: list[tuple[str, str, str, list[str]]] = []
     rule_invariance: dict[str, bool] = {}
@@ -1360,7 +1513,7 @@ def _assemble_bundle(
             base_trace = f"if {cond_expr} {d_kind} {target}" if cond_expr else f"{d_kind} {target}"
             trace_chain = [b for b in entry_chain if b != SPEC_FILE_NAME]
             trace_prefix = [*(f"bundle {b}" for b in trace_chain), base_trace]
-            merged_vmap = {**vmap, **session_vars}
+            merged_vmap = {**rule_vars, **session_vars, **vmap}
             spec_rules.extend(
                 collect_directive_items(
                     d_kind,
@@ -1381,7 +1534,7 @@ def _assemble_bundle(
             )
         elif kind == "cmd":
             middle_items.append(("cmd", (val, list(entry_chain))))
-        elif kind == "export":
+        elif kind in ("export", "workdir", "mount"):
             pass
         elif kind == "file":
             clean = val.strip()
@@ -1391,11 +1544,11 @@ def _assemble_bundle(
             slices = _expand_include(
                 wdir,
                 clean,
-                root_dir=spec_dir,
+                root_dir=wdir,
                 bundle_label=ext_label,
             )
             for p, start, end in slices:
-                span_item = read_span(p, display_path(p, spec_dir), start, end, entry_chain)
+                span_item = read_span(p, display_path(p, wdir), start, end, entry_chain)
                 if span_item is not None:
                     middle_items.append(("span", span_item))
         elif kind == "prompt":
@@ -1410,7 +1563,7 @@ def _assemble_bundle(
             warnings.append(f"missing file: {clean}")
             continue
         for p, start, end in slices:
-            span_item = read_span(p, display_path(p, spec_dir), start, end, [])
+            span_item = read_span(p, display_path(p, wdir), start, end, [])
             if span_item is not None:
                 middle_items.append(("span", span_item))
 
@@ -1481,7 +1634,7 @@ def _assemble_bundle(
                 records.append(dict(up_meta))
         elif m_kind == "cmd":
             cmd_val, cmd_chain = m_payload  # type: ignore[misc]
-            rc, out, elapsed_ms = _run_spec_command(cmd_val, spec_dir)
+            rc, out, elapsed_ms = _run_spec_command(cmd_val, wdir)
             if rc != 0:
                 warnings.append(f"command exited {rc}: {cmd_val}")
             cmd_meta: dict[str, object] = {
@@ -1565,8 +1718,11 @@ def _assemble_bundle(
                 f"Bundle-Name: {PRODUCER_NAME}",
                 f"Bundle-Boundary: {boundary}",
                 f"Bundle-Protocol: {PROTOCOL_VERSION}",
+                f"Bundle-Workdir: {wdir}",
             ]
         )
+        if spec_mounts:
+            header_lines.append(f"Bundle-Mount: {', '.join(spec_mounts)}")
     for exp_key in spec_exports:
         if exp_key == "workdir":
             continue

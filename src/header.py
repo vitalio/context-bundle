@@ -34,7 +34,7 @@ EMBEDDED_RULE_ID = "vitalio/context-bundle:context"
 PROTOCOL_VERSION = "1"
 RULES_HEADER = "===== Rules ====="
 PROMPT_HEADER = "===== Prompt ====="
-VAR_NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+VAR_NAME_PATTERN = r"(?:\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"
 HELP_MAX_WIDTH = 100
 HELP_PROSE_WIDTH = 80
 HELP_MAX_LEFT = 32
@@ -102,7 +102,7 @@ HELP_SECTIONS = (
                 "Extra files to include; accepts globs (*, ?, [, **) and path:START-END or "
                 "path:LINE slices (1-based, inclusive)",
             ),
-            ("-C, --dir DIR", "Set working directory (default: piped Workdir: or cwd)"),
+            ("-C, --dir DIR", "Set working directory (default: piped Bundle-Workdir:/Workdir: or cwd)"),
             (
                 "-f, --file FILE",
                 "Bundle source: .context.bundle, AGENTS.md, or a custom .bundle file "
@@ -131,8 +131,9 @@ HELP_SECTIONS = (
             (
                 "Headers",
                 "Emits Bundle-Command, Bundle-Name: vitalio/context-bundle, "
-                "Bundle-Boundary: <nonce>, Bundle-Protocol: 1, exported Key: Value variable "
-                "headers (via 'export'), and Workdir: <path>",
+                "Bundle-Boundary: <nonce>, Bundle-Protocol: 1, Bundle-Workdir: <path>, "
+                "optional Bundle-Mount: <path, ...>, exported Key: Value headers (via 'export'), "
+                "and Workdir: <path>",
             ),
             (
                 "Fragment markers",
@@ -147,10 +148,11 @@ HELP_SECTIONS = (
             ),
             (
                 "Piped bundles",
-                "Piped stdin with Bundle-Boundary is unpacked: Bundle-Name: <producer> "
-                "namespaces upstream headers as <owner>.<repo>.<key> and unambiguous "
-                "<repo>.<key> (rejecting duplicate producers); upstream rule, file, cmd, and "
-                "prompt fragments are merged and re-wrapped; Bundle-Command is chained with ' | '",
+                "Piped stdin with Bundle-Boundary is unpacked: Bundle-Workdir (or Workdir) sets "
+                "the working directory; Bundle-Name: <producer> namespaces all non-Bundle-* "
+                "headers as <owner>.<repo>.<key> and unambiguous <repo>.<key> (rejecting "
+                "duplicate producers); upstream rule, file, cmd, and prompt fragments are merged "
+                "and re-wrapped; Bundle-Command is chained with ' | '",
             ),
         ),
     ),

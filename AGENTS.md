@@ -24,10 +24,12 @@ rules are loaded via `.context.bundle`.
   boundary), `read_span()` (drops the compiled block from `AGENTS.md`), and
   range-aware span merging.
 - `src/upstream.py` — parses piped `context-bundle-protocol` v1 stdin into
-  `PipedInput` (producer namespacing, 4 fragment kinds).
+  `PipedInput` (`Bundle-Workdir` with legacy `Workdir` fallback, `Bundle-Mount`
+  filtering, unconditional non-`Bundle-*` producer namespacing, 4 fragment kinds).
 - `src/bundle.py` — bundle source selection (`-f`, compiled `AGENTS.md`,
-  `.context.bundle`), two-pass spec evaluation, Layer 1/Layer 2 rule
-  stratification, `trusted.json` trust, and bundle assembly to `stdout`.
+  `.context.bundle`), two-pass spec evaluation (root-only `workdir`/`mount`,
+  mutable intra-bundle `let` rebinding), Layer 1/Layer 2 rule stratification,
+  `trusted.json` trust, and bundle assembly to `stdout`.
 - `src/compile.py` — `context --compile`: reachability walk over every `if`
   branch and atomic `AGENTS.md` block replacement.
 - `src/cli.py` — argument routing, `--update`, and `--uninstall`.
@@ -49,9 +51,11 @@ rules are loaded via `.context.bundle`.
   sources), so rule chains and prompt-cache layers match across sources.
 - Rule `.md` bodies are static Markdown: only `# Description:` stripping and
   `{name:default}` substitution apply; `if` belongs to `.bundle` specs.
-- The output protocol (`Bundle-*` headers, fragment markers, `--plain`, piped
-  merging) is specified in `context -h` and `README.md`; never hardcode
-  `run-block` internals.
+- The output protocol (`Bundle-*` headers including `Bundle-Workdir` and
+  `Bundle-Mount`, `.var` engine builtins, root `workdir`/`mount` directives,
+  fragment markers, `--plain`, piped merging) is specified in
+  `docs/protocol.md`, `context -h`, and `README.md`; never hardcode `run-block`
+  internals.
 
 ## Package Independence & Compiled `AGENTS.md`
 

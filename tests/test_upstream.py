@@ -237,5 +237,94 @@ class TestUpstream(AgentsBundleTestCase):
         self.assertNotIn("vitalio/todo-md:todo", rules)
 
 
+    def test_bundle_workdir_bundle_mount_ignored_and_dir_workdir_producer_namespacing(self):
+        target_repo = self.tmp / "piped_target_repo"
+        target_repo.mkdir()
+        legacy_dir = self.tmp / "legacy_todo_dir"
+        legacy_dir.mkdir()
+        mounted_local = self.tmp / "local_mount_dir"
+        mounted_local.mkdir()
+
+        pkg_dir = self.tmp / "offline_rules_pkg"
+        todo_pkg = pkg_dir / "vitalio" / "todo-md" / "agents"
+        todo_pkg.mkdir(parents=True, exist_ok=True)
+        (todo_pkg / "todo.md").write_text(
+            "# Description: Todo rule\n- Run `{cmd:todo}` in `{.workdir:}` (spec `{.dir:}`).\n",
+            encoding="utf-8",
+        )
+        adapters_dir = pkg_dir / "agents" / "adapters"
+        adapters_dir.mkdir(parents=True, exist_ok=True)
+        (adapters_dir / "todo-md.bundle").write_text(
+            "let cmd=todo\n"
+            "if todo_md.dir!= todo_md.dir!={.workdir:}\n"
+            "    let cmd=todo -C {todo_md.dir:}\n"
+            "rule vitalio/todo-md\n",
+            encoding="utf-8",
+        )
+
+        (target_repo / ".context.bundle").write_text(
+            "bundle vitalio/agents-rules:adapters/todo-md\n"
+            "prompt dir={todo_md.dir:} full_dir={vitalio.todo_md.dir:} wdir={todo_md.workdir:} full_wdir={vitalio.todo_md.workdir:}\n",
+            encoding="utf-8",
+        )
+
+        # 1. Bundle-Workdir takes precedence over legacy Workdir on stdin; incoming Bundle-Mount is ignored;
+        #    both Dir and Workdir are namespaced under vitalio.todo_md.* and todo_md.*
+        stdin_diff_dir = (
+            "Bundle-Protocol: 1\n"
+            "Bundle-Command: todo F46 -B\n"
+            "Bundle-Name: vitalio/todo-md\n"
+            "Bundle-Boundary: up123\n"
+            f"Bundle-Workdir: {target_repo}\n"
+            "Bundle-Mount: /icious/injected/mount\n"
+            f"Dir: {legacy_dir}\n"
+            f"Workdir: {legacy_dir}\n"
+            "Task: F46\n\n"
+        )
+        r_diff = self._run([str(SCRIPT)], cwd=str(self.tmp), input=stdin_diff_dir)
+        self._assert_ok(r_diff)
+        self.assertIn(f"Bundle-Workdir: {target_repo.resolve()}\n", r_diff.stdout)
+        self.assertIn(f"Workdir: {target_repo.resolve()}\n", r_diff.stdout)
+        self.assertNotIn("Bundle-Mount:", r_diff.stdout)
+        self.assertNotIn("/icious/injected/mount", r_diff.stdout)
+        self.assertIn(
+            f"Run `todo -C {legacy_dir}` in `{target_repo.resolve()}` (spec `{target_repo.resolve()}`).",
+            r_diff.stdout,
+        )
+        self.assertIn(
+            f"dir={legacy_dir} full_dir={legacy_dir} wdir={legacy_dir} full_wdir={legacy_dir}",
+            r_diff.stdout,
+        )
+
+        # 2. When todo_md.dir matches .workdir, cmd stays 'todo'
+        stdin_same_dir = (
+            "Bundle-Name: vitalio/todo-md\n"
+            "Bundle-Boundary: up456\n"
+            f"Bundle-Workdir: {target_repo.resolve()}\n"
+            f"Dir: {target_repo.resolve()}\n\n"
+        )
+        r_same = self._run([str(SCRIPT)], cwd=str(self.tmp), input=stdin_same_dir)
+        self._assert_ok(r_same)
+        self.assertIn(
+            f"Run `todo` in `{target_repo.resolve()}` (spec `{target_repo.resolve()}`).",
+            r_same.stdout,
+        )
+
+        # 3. Explicit CLI cmd=... override wins over both let statements, and local mount overrides ignored stdin Bundle-Mount
+        (target_repo / ".context.bundle").write_text(
+            f"mount {mounted_local.as_posix()}\n"
+            "bundle vitalio/agents-rules:adapters/todo-md\n",
+            encoding="utf-8",
+        )
+        r_cli = self._run([str(SCRIPT), "cmd=custom-todo"], cwd=str(self.tmp), input=stdin_diff_dir)
+        self._assert_ok(r_cli)
+        self.assertIn(f"Bundle-Mount: {mounted_local.resolve()}\n", r_cli.stdout)
+        self.assertNotIn("/icious/injected/mount", r_cli.stdout)
+        self.assertIn(
+            f"Run `custom-todo` in `{target_repo.resolve()}` (spec `{target_repo.resolve()}`).",
+            r_cli.stdout,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

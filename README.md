@@ -3,18 +3,19 @@
 **Unix-style context bundler, rule/bundle engine, and token-budgeted repository file tree for AI coding agents on POSIX (`linux` and `macos`).**
 
 `context` executes `.context.bundle` in the
-target working directory, evaluates the 8-keyword `.bundle` directive language,
+target working directory, evaluates the `.bundle` directive language,
 merges rules, files, command outputs, and prompts, and writes the assembled
 context bundle strictly to `stdout` (with diagnostics on `stderr`) so it
 composes cleanly in Unix pipelines.
 
 ## Key Features
 
-- **Declarative 8-keyword `.bundle` language:** compose remote or local
+- **Declarative `.bundle` directive language:** compose remote or local
   `bundle` and `rule` specs, include `file` globs and `path:START-END` slices,
   capture `cmd` outputs, append `prompt` text, manage `let` and `export`
-  variables, branch with `if`/`else if`/`else`, and verify shell execution via
-  unified `trusted.json` command-tree hashing.
+  variables, configure root `workdir` and `mount` topology, branch with
+  `if`/`else if`/`else` and `.var` engine builtins, and verify shell execution
+  via unified `trusted.json` command-tree hashing.
 - **Composable Unix pipeline protocol:** emit structured `Bundle-*` and
   exported `Key: Value` headers with 4-kind JSON fragment markers (`rule`,
   `file`, `cmd`, `prompt`), chain upstream tools such as `todo` and downstream
@@ -127,7 +128,7 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | :--- | :--- |
 | `-p, --prompt TEXT` | Append prompt text to the Prompt section |
 | `FILE ...` | Extra files to include; accepts globs (`*`, `?`, `[`, `**`) and `path:START-END` or `path:LINE` slices (1-based, inclusive) |
-| `-C, --dir DIR` | Set working directory (default: piped `Workdir:` or cwd) |
+| `-C, --dir DIR` | Set working directory (default: piped `Bundle-Workdir:`/`Workdir:` or cwd) |
 | `-f, --file FILE` | Bundle source: `.context.bundle`, `AGENTS.md`, or a custom `.bundle` file (default: compiled `AGENTS.md` block, else `.context.bundle`) |
 | `-v, --verbose` | Include rule provenance trace comments |
 | `--plain` | Omit transport `Bundle-*` headers and JSON fragment markers |
@@ -154,7 +155,7 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | `CONTEXT_BUNDLE_SHELL` | Override the shell executable used for `cmd` directives |
 | `CONTEXT_BUNDLE_UPDATE_URL` | Override the remote script URL for `--update` |
 
-## `.context.bundle` Format & 8-Keyword Directive Reference
+## `.context.bundle` Format & Directive Reference
 
 Starter `.context.bundle` example:
 
@@ -177,11 +178,12 @@ if mode=summary
 ```
 
 `.context.bundle` and package `.bundle` files share
-the same 8-keyword directive language; blank lines and `#` comments are
-ignored, exported session variables resolve in a pre-pass (so `core` placed
-before a trailing `adapters/todo-md` bundle still sees `role`, `task`, and
-`title`), and `file` and `cmd` fragments assemble in exact top-down declaration
-order:
+the same declarative directive language (plus root-only `workdir` and `mount`
+workspace directives); blank lines and `#` comments are ignored, root
+`workdir` and exported session variables resolve in a pre-pass (so `core`
+placed before a trailing `adapters/todo-md` bundle still sees `role`, `task`,
+and `title`), and `file` and `cmd` fragments assemble in exact top-down
+declaration order:
 
 - `bundle <owner>/<repo>[@<ref>][:<name|path>] [k=v ...]`
   (or a local path `./...`, `../...`, or URL) includes a composite bundle from
@@ -217,20 +219,45 @@ order:
   confirmation displaying the pending shell commands (failing closed in
   non-interactive runs while keeping untrusted specs strictly declarative).
 - `prompt <text>` appends text to the Prompt section.
-- `let <name>=<value>` or `let <name>=$(<cmd>)` sets a lexically scoped
-  bundle-local variable (set-if-unset; passed down to child `rule` and `bundle`
-  invocations, never leaking upward to parent/sibling bundles or output
-  preamble headers).
+- `let <name>=<value>` or `let <name>=$(<cmd>)` sets or rebinds a lexically
+  scoped bundle-local variable. `inherited_vars` are frozen on entry to each
+  bundle (variables supplied by CLI, `CONTEXT_BUNDLE_VARS`, upstream pipe, a
+  parent bundle, or an earlier sibling `export`), so any local `let <k>=<v>`
+  where `<k> not in inherited_vars` can be rebound top-to-bottom within the
+  same bundle (for example `let cmd=todo` followed by
+  `if todo_md.dir!= todo_md.dir!={.workdir:}` -> `let cmd=todo -C {todo_md.dir:}`)
+  while preserving caller override precedence. Local variables are passed down
+  to child `rule` and `bundle` invocations and never leak upward to
+  parent/sibling bundles or output preamble headers.
 - `export <name...>` promotes variables to session scope in a pre-pass before
   content collection (precedence: CLI `key=val` / `CONTEXT_BUNDLE_VARS` > root
   `.context.bundle` `let` and inline `bundle ... key=val` > child bundle
   `export` in top-down first-non-empty-writer order > child bundle-local `let`
   defaults) and emits them as capitalized `Key: Value` output preamble headers
   when non-empty.
+- `workdir <path>` (root `.context.bundle` only, at most once) is evaluated
+  during Pass 1 (pre-pass): it resolves `<path>` relative to `.dir`
+  (`spec_dir`) with `~` expansion, verifies that it exists and is a directory,
+  switches `.workdir` (`wdir`) to that resolved path, and recomputes `.vcs`.
+  All `cmd` directives (including `cmd context --tree`), `file` directives, and
+  extra CLI `FILE` arguments resolve against `.workdir`, while local `./`
+  bundle references and `mount` paths resolve relative to `.dir` (`spec_dir`).
+- `mount <path...>` (root `.context.bundle` only, repeatable, accepting
+  space-separated paths per line) resolves each path relative to `.dir`
+  (`spec_dir`) with `~` expansion, verifies that each target file or directory
+  exists on disk, deduplicates resolved absolute paths in declaration order,
+  and emits `Bundle-Mount: <abs_path_1>, <abs_path_2>, ...` in the output
+  preamble.
 - `if <cond>`, `else if <cond>` (synonym `elif <cond>`), `else` guard 4-space
-  Python-style indented blocks without trailing colons or `endif`. Variable
-  names in `if`, `let`, `export`, and `{name:default}` support dot-separated
-  producer namespaces (`<owner>.<repo>.<key>` and `<repo>.<key>`).
+  Python-style indented blocks without trailing colons or `endif`. `{var:default}`
+  placeholders in condition tokens are interpolated before comparing `key=val`
+  or `key!=val`. Variable names in `if`, `let`, `export`, and `{name:default}`
+  support dot-separated producer namespaces (`<owner>.<repo>.<key>` and
+  `<repo>.<key>`) as well as read-only leading-dot engine builtins (`.os`,
+  `.vcs`, `.piped`, `.workdir`, `.dir`, with legacy `os`, `vcs`, `piped`
+  fallback; `let .<name>=...` and `export .<name>` in `.bundle` files are
+  rejected, while CLI overrides such as `context .vcs=cvs` are allowed for
+  testing).
 
 ## Compiled `AGENTS.md` (`--compile`)
 
@@ -271,10 +298,13 @@ the assembled body sections (`===== Rules =====`,
 
 - **Transport and exported headers:** By default, the header block starts with
   `Bundle-Command`, `Bundle-Name: vitalio/context-bundle`,
-  `Bundle-Boundary: <nonce>` (a per-run hex token), and `Bundle-Protocol: 1`,
-  followed by any non-empty variables explicitly promoted via `export <key...>`
-  and `Workdir: <path>`. Unexported variables stay internal to bundle execution
-  and never appear in the output preamble.
+  `Bundle-Boundary: <nonce>` (a per-run hex token), `Bundle-Protocol: 1`,
+  `Bundle-Workdir: <path>`, and (when root `mount` directives are present)
+  `Bundle-Mount: <abs_path_1>, <abs_path_2>, ...`, followed by any non-empty
+  variables explicitly promoted via `export <key...>` and `Workdir: <path>`
+  (retained for backward compatibility with raw consumers). Unexported
+  variables stay internal to bundle execution and never appear in the output
+  preamble. Full protocol specification: `docs/protocol.md`.
 - **Canonical 4-kind JSON fragment markers:** Each emitted rule, file section,
   command section, and prompt block is wrapped in single-line HTML comment
   markers keyed by the run nonce:
@@ -295,12 +325,15 @@ the assembled body sections (`===== Rules =====`,
   Markdown/text output is requested.
 - **Piped `stdin` preambles, producer namespaces, and empty FIFO guard:** When
   `stdin` is piped, leading `Key: Value` preamble headers (terminated by a
-  blank line or EOF) are parsed automatically: `Workdir:` selects the working
-  directory unless overridden by `-C`/`--dir`, and when
+  blank line or EOF) are parsed automatically: `Bundle-Workdir:` (with fallback
+  to legacy `Workdir:` on `stdin`) selects the initial working directory unless
+  overridden by `-C`/`--dir` or a root `workdir` directive, any incoming
+  `Bundle-Mount:` on `stdin` is ignored, and when
   `Bundle-Name: <owner>/<repo>` (or `<producer>`) is present, `/` is normalized
-  to `.` and `-` to `_` so non-transport headers populate both
-  `<owner>.<repo>.<key_lower>` (for example `vitalio.todo_md.task`) and the
-  unambiguous short alias `<repo>.<key_lower>` (`todo_md.task`,
+  to `.` and `-` to `_` so every non-`Bundle-*` header (including `Dir` or
+  `Workdir`) populates both `<owner>.<repo>.<key_lower>` (for example
+  `vitalio.todo_md.task`, `vitalio.todo_md.dir`) and the unambiguous short
+  alias `<repo>.<key_lower>` (`todo_md.task`, `todo_md.dir`,
   `todo_md.prefix`, `todo_md.status`, `todo_md.title`,
   `todo_md.role`) while rejecting duplicate producer names in the same
   pipeline. A single-token body sets `task=<ID>` (or `<producer>.task=<ID>`),

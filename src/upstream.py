@@ -124,11 +124,15 @@ def parse_stdin_pipe(stdin_text: str) -> PipedInput:
         short_to_producers: dict[str, set[str]] = {}
         current_producer: str | None = None
         raw_vars: list[tuple[str | None, str, str]] = []
+        seen_bundle_workdir = False
 
         for k, v in preamble_items:
             kl = k.lower()
-            if kl == "workdir":
+            if kl == "bundle-workdir":
                 result.workdir = v
+                seen_bundle_workdir = True
+            elif kl == "bundle-mount":
+                continue
             elif kl == "bundle-boundary":
                 result.boundary = v or None
             elif kl == "bundle-command":
@@ -150,8 +154,11 @@ def parse_stdin_pipe(stdin_text: str) -> PipedInput:
                     current_producer = p_norm
             elif kl.startswith("bundle-"):
                 continue
-            elif v:
-                raw_vars.append((current_producer, kl, v))
+            else:
+                if kl == "workdir" and not seen_bundle_workdir:
+                    result.workdir = v
+                if v:
+                    raw_vars.append((current_producer, kl, v))
 
         if result.command:
             cmd_producers: list[str] = []

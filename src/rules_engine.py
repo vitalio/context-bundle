@@ -41,12 +41,37 @@ def _detect_vcs_name(work_dir: Path | None = None) -> str:
     return ""
 
 
-def builtin_vars(work_dir: Path | None = None, piped: bool = False) -> dict[str, str]:
+def builtin_vars(
+    work_dir: Path | None = None,
+    piped: bool = False,
+    spec_dir: Path | None = None,
+) -> dict[str, str]:
+    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
+    sdir = (spec_dir if spec_dir is not None else wdir).resolve()
+    os_name = _detect_os_name()
+    vcs_name = _detect_vcs_name(wdir)
+    piped_val = "1" if piped else ""
     return {
-        "os": _detect_os_name(),
-        "vcs": _detect_vcs_name(work_dir),
-        "piped": "1" if piped else "",
+        ".os": os_name,
+        ".vcs": vcs_name,
+        ".piped": piped_val,
+        ".workdir": str(wdir),
+        ".dir": str(sdir),
+        "os": os_name,
+        "vcs": vcs_name,
+        "piped": piped_val,
     }
+
+
+def _sync_builtin_aliases(bvars: dict[str, str], overrides: dict[str, str]) -> dict[str, str]:
+    merged = {**bvars, **overrides}
+    for base in ("os", "vcs", "piped"):
+        dot_k = f".{base}"
+        if dot_k in overrides and base not in overrides:
+            merged[base] = overrides[dot_k]
+        elif base in overrides and dot_k not in overrides:
+            merged[dot_k] = overrides[base]
+    return merged
 
 
 def env_vars(prog: str | None = None) -> dict[str, str]:
@@ -102,8 +127,9 @@ def _validate_if_condition_tokens(cond_expr: str, prog: str) -> list[tuple[str, 
 
 def eval_if_condition(cond_expr: str, vars_map: dict[str, str], prog: str | None = None) -> bool:
     p = prog or prog_name()
-    for op, k, allowed in _validate_if_condition_tokens(cond_expr, p):
+    for op, k, raw_allowed in _validate_if_condition_tokens(cond_expr, p):
         actual = vars_map.get(k, "")
+        allowed = {_render_rule_vars(v, vars_map).strip() for v in raw_allowed}
         if op == "!=":
             if actual in allowed:
                 return False
@@ -657,7 +683,9 @@ def _match_rule_in_dict(
 
 
 def _is_invariant_condition_var(var_name: str, dynamic_vars: set[str] | None = None) -> bool:
-    return var_name in ("os", "vcs") and (dynamic_vars is None or var_name not in dynamic_vars)
+    return var_name in (".os", ".vcs", ".workdir", ".dir", "os", "vcs") and (
+        dynamic_vars is None or var_name not in dynamic_vars
+    )
 
 
 def _cond_is_invariant(
@@ -668,9 +696,13 @@ def _cond_is_invariant(
     if not cond_expr:
         return True
     p = prog or prog_name()
-    for _op, k, _allowed in _validate_if_condition_tokens(cond_expr, p):
+    for _op, k, allowed in _validate_if_condition_tokens(cond_expr, p):
         if not _is_invariant_condition_var(k, dynamic_vars):
             return False
+        for v in allowed:
+            for m in RULE_VAR_RE.finditer(v):
+                if not _is_invariant_condition_var(m.group(1), dynamic_vars):
+                    return False
     return True
 
 
@@ -681,7 +713,9 @@ def _rule_template_is_invariant(
     dyn = dynamic_vars or set()
     for m in RULE_VAR_RE.finditer(raw_body):
         k = m.group(1)
-        if "." in k or k in ("role", "task", "title", "piped") or k in dyn:
+        if k in (".piped", "role", "task", "title", "piped") or k in dyn:
+            return False
+        if "." in k and not k.startswith("."):
             return False
     return True
 
@@ -907,7 +941,7 @@ def collect_directive_items(
     if excludes:
         raise SystemExit(f"{prog}: excludes are not supported: {excludes[0]!r}")
 
-    effective_vars = {**builtin_vars(work_dir, piped=piped), **(cli_vars or {})}
+    effective_vars = _sync_builtin_aliases(builtin_vars(work_dir, piped=piped), cli_vars or {})
     raw_target_spec = target_spec
     target_spec = _render_rule_vars(target_spec, effective_vars)
     base_chain = list(chain) if chain else []
@@ -942,6 +976,7 @@ def collect_directive_items(
         bundle_chain = [*base_chain, bundle_spec]
         base_url = item_name.rsplit("/", 1)[0] if (pkg_id == "__url__" and "/" in item_name) else None
         sub_wdir = work_dir if child_pkg is not None else (child_bdir if child_bdir is not None else work_dir)
+        inherited_vars: set[str] = {k for k, v in (cli_vars or {}).items() if v != ""}
         local_vars = dict(effective_vars)
         items_out: list[tuple[str, str, str, list[str]]] = []
 
@@ -968,12 +1003,32 @@ def collect_directive_items(
                         raise SystemExit(f"{prog}: invalid let directive: {rendered_line!r}")
                     k, v_expr = assign.split("=", 1)
                     k_clean = k.strip()
+                    if k_clean.startswith("."):
+                        raise SystemExit(
+                            f"{prog}: invalid let directive: {rendered_line!r} "
+                            f"(leading-dot builtin variables are read-only)"
+                        )
                     if not VAR_NAME_RE.fullmatch(k_clean):
                         raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in {rendered_line!r}")
-                    if not local_vars.get(k_clean) and v_expr.strip():
+                    if k_clean not in inherited_vars and v_expr.strip():
                         local_vars[k_clean] = v_expr.strip()
                     continue
-                if rendered_line == "export" or rendered_line.startswith(("export ", "file ", "cmd ", "prompt ")):
+                if rendered_line == "export" or rendered_line.startswith("export "):
+                    exp_raw = rendered_line[len("export") :].strip()
+                    for tok in re.split(r"[\s,]+", exp_raw):
+                        if tok.startswith("."):
+                            raise SystemExit(
+                                f"{prog}: invalid export {tok!r} "
+                                f"(leading-dot builtin variables are read-only)"
+                            )
+                    continue
+                if rendered_line in ("workdir", "mount") or rendered_line.startswith(("workdir ", "mount ")):
+                    kw = rendered_line.split()[0]
+                    raise SystemExit(
+                        f"{prog}: {kw!r} directive is only allowed in root {SPEC_FILE_NAME} "
+                        f"(found in {target_spec}): {rendered_line!r}"
+                    )
+                if rendered_line.startswith(("file ", "cmd ", "prompt ")):
                     continue
                 parts = shlex.split(rendered_line)
                 if not parts or parts[0] not in ("bundle", "rule"):
@@ -986,7 +1041,11 @@ def collect_directive_items(
                 else:
                     s_tgt, _ex, sub_vars = _parse_directive_tokens(parts[1:], prog)
                     sub_targets = [s_tgt]
-                merged_vars = {**local_vars, **sub_vars, **(cli_vars or {})}
+                merged_vars = {
+                    **local_vars,
+                    **sub_vars,
+                    **{k: v for k, v in (cli_vars or {}).items() if k in inherited_vars},
+                }
                 cond_s = " ".join(c for c in cond_stack if c and c != "else")
                 full_cond = " ".join(c for c in (cond_expr, cond_s) if c) or None
                 for sub_target in sub_targets:
@@ -1261,9 +1320,11 @@ def cmd_list_rules(pkg_id: str | None = None, work_dir: Path | None = None) -> i
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
     bvars = builtin_vars(wdir)
     sys.stdout.write("Built-in variables (usable in 'if key=val' conditions and rule templates):\n")
-    sys.stdout.write(f"  {'os':<38}  Active operating system (linux, macos; current: {bvars['os']!r})\n")
-    sys.stdout.write(f"  {'vcs':<38}  Detected repository VCS (git, cvs, or ''; current: {bvars['vcs']!r})\n")
-    sys.stdout.write(f"  {'piped':<38}  Set to '1' when stdin prompt text is present, else '' (current: {bvars['piped']!r})\n")
+    sys.stdout.write(f"  {'.os (os)':<38}  Active operating system (linux, macos; current: {bvars['.os']!r})\n")
+    sys.stdout.write(f"  {'.vcs (vcs)':<38}  Detected repository VCS (git, cvs, or ''; current: {bvars['.vcs']!r})\n")
+    sys.stdout.write(f"  {'.piped (piped)':<38}  Set to '1' when stdin prompt text is present, else '' (current: {bvars['.piped']!r})\n")
+    sys.stdout.write(f"  {'.workdir':<38}  Canonical resolved target Workdir (current: {bvars['.workdir']!r})\n")
+    sys.stdout.write(f"  {'.dir':<38}  Canonical resolved root {SPEC_FILE_NAME} directory (current: {bvars['.dir']!r})\n")
     if pkg_id is not None:
         rules_dict, bundles_dict = _get_package_catalog(pkg_id, work_dir=wdir)
         _write_catalog_section(pkg_id, f"{pkg_id}:", rules_dict, bundles_dict, include_empty_rules_header=True)

@@ -26,10 +26,12 @@ class TestCLI(AgentsBundleTestCase):
         self.assertIn("context [k=v ...] [FILE ...]", rh.stdout)
         self.assertIn("--bundle <pkg>[:<name>] [k=v]", rh.stdout)
         self.assertIn("--rule <pkg>[:<name...>] [k=v]", rh.stdout)
-        for needle in ("--compile [-f SPEC] [-C DIR]", "-f, --file FILE", "Bundle Commands:", "Maintenance Commands:"):
+        for needle in ("--compile [-f SPEC] [-C DIR]", "-f, --file FILE", "Bundle Commands:", "Maintenance Commands:", "Bundle-Mount: <path, ...>"):
             with self.subTest(needle=needle):
                 self.assertEqual(rh.stdout.count(needle), 1)
-        self.assertIn("local agents/ and .context.bundle", " ".join(rh.stdout.split()))
+        flat_help = " ".join(rh.stdout.split())
+        self.assertIn("local agents/ and .context.bundle", flat_help)
+        self.assertIn("Bundle-Workdir: <path>", flat_help)
         self.assertNotIn("vitalio/agents-rules", rh.stdout)
         self.assertNotIn("--check-update", rh.stdout)
         self.assertNotIn("--self-update", rh.stdout)

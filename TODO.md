@@ -1,4 +1,4 @@
-# 🎯 [NEXT] F46: Implement root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, and protocol spec
+# 🔎 [REVIEW] F46: Implement root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, and protocol spec — *Implemented root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, mutable local let rebinding, and docs/protocol.md*
 
 - Bump: `MINOR`
 - Implement root-only `workdir` and `mount` directives, leading-dot engine builtin variables (`.os`, `.vcs`, `.piped`, `.workdir`, `.dir`), `Bundle-Workdir` / `Bundle-Mount` protocol headers, mutable intra-bundle `let` rebinding, and `docs/protocol.md` per `todo-flow` ADR 0006:

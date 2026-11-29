@@ -1912,6 +1912,133 @@ class TestBundle(AgentsBundleTestCase):
         self.assertIn("unknown rule 'role/reivew' in package 'vitalio/agents-rules'", r_typo.stderr)
 
 
+    def test_root_workdir_and_mount_directives_and_builtins(self):
+        ws_dir = self.tmp / "workspace_hub"
+        ws_dir.mkdir()
+        target_repo = self.tmp / "actual_code_repo"
+        target_repo.mkdir()
+        (target_repo / "CVS").mkdir()
+        (target_repo / "AGENTS.md").write_text("# Target Repo Agents\n", encoding="utf-8")
+        (target_repo / "app.py").write_text("APP = 1\n", encoding="utf-8")
+        (target_repo / "extra.py").write_text("EXTRA = 2\n", encoding="utf-8")
+
+        mount_dir_1 = ws_dir / "shared_docs"
+        mount_dir_1.mkdir()
+        mount_file_2 = self.tmp / "external_notes.md"
+        mount_file_2.write_text("notes\n", encoding="utf-8")
+
+        (ws_dir / "local_helper.bundle").write_text(
+            "if .vcs=cvs\n"
+            "    rule vitalio/agents-rules:vcs/cvs\n"
+            "prompt helper_wdir={.workdir:} helper_dir={.dir:} helper_os={.os:} helper_vcs={.vcs:}\n",
+            encoding="utf-8",
+        )
+        # Note: local_helper.bundle is placed BEFORE workdir in .context.bundle to verify Pass 1 pre-pass evaluation
+        (ws_dir / ".context.bundle").write_text(
+            "bundle ./local_helper.bundle\n"
+            "workdir ../actual_code_repo\n"
+            "mount ./shared_docs ../external_notes.md\n"
+            "mount ./shared_docs\n"
+            "let dyn_pwd=$(pwd)\n"
+            "export dyn_pwd\n"
+            "file AGENTS.md app.py\n"
+            "cmd context --tree\n"
+            "cmd pwd\n",
+            encoding="utf-8",
+        )
+        self._trust(ws_dir)
+
+        r = self._run([str(SCRIPT), "extra.py"], cwd=str(ws_dir))
+        self._assert_ok(r)
+        self.assertIn(f"Bundle-Workdir: {target_repo.resolve()}\n", r.stdout)
+        self.assertIn(f"Workdir: {target_repo.resolve()}\n", r.stdout)
+        self.assertIn(
+            f"Bundle-Mount: {mount_dir_1.resolve()}, {mount_file_2.resolve()}\n",
+            r.stdout,
+        )
+        self.assertIn(f"Dyn-Pwd: {target_repo.resolve()}\n", r.stdout)
+        self.assertIn("CVS workflow & safety:", r.stdout)
+        self.assertIn("===== $ cat AGENTS.md =====\n# Target Repo Agents", r.stdout)
+        self.assertIn("===== $ cat app.py =====\nAPP = 1", r.stdout)
+        self.assertIn("===== $ cat extra.py =====\nEXTRA = 2", r.stdout)
+        self.assertIn("actual_code_repo/\n", r.stdout)
+        self.assertIn(f"===== $ pwd =====\n{target_repo.resolve()}\n", r.stdout)
+        self.assertIn(
+            f"helper_wdir={target_repo.resolve()} helper_dir={ws_dir.resolve()} "
+            f"helper_os={'macos' if sys.platform == 'darwin' else 'linux'} helper_vcs=cvs",
+            r.stdout,
+        )
+
+        # --plain omits Bundle-Workdir and Bundle-Mount while keeping Workdir
+        r_plain = self._run([str(SCRIPT), "--plain"], cwd=str(ws_dir))
+        self._assert_ok(r_plain)
+        self.assertNotIn("Bundle-Workdir:", r_plain.stdout)
+        self.assertNotIn("Bundle-Mount:", r_plain.stdout)
+        self.assertIn(f"Workdir: {target_repo.resolve()}\n", r_plain.stdout)
+
+        # Negative tests for workdir, mount, and read-only leading-dot builtins
+        (ws_dir / "bad_child_wdir.bundle").write_text("workdir .\n", encoding="utf-8")
+        (ws_dir / "bad_child_mount.bundle").write_text("mount .\n", encoding="utf-8")
+        for label, bad_spec, expected_err in (
+            (
+                "duplicate_workdir",
+                "workdir ../actual_code_repo\nworkdir .\n",
+                "duplicate 'workdir' directive",
+            ),
+            (
+                "missing_workdir_path",
+                "workdir ./nonexistent_dir\n",
+                "workdir directory not found",
+            ),
+            (
+                "workdir_not_a_dir",
+                "workdir ../external_notes.md\n",
+                "workdir path is not a directory",
+            ),
+            (
+                "workdir_missing_arg",
+                "workdir\n",
+                "expected 'workdir <path>'",
+            ),
+            (
+                "missing_mount_path",
+                "mount ./nonexistent_mount\n",
+                "mount path not found",
+            ),
+            (
+                "mount_missing_arg",
+                "mount\n",
+                "expected 'mount <path...>'",
+            ),
+            (
+                "workdir_in_child_bundle",
+                "bundle ./bad_child_wdir.bundle\n",
+                "'workdir' directive is only allowed in root .context.bundle",
+            ),
+            (
+                "mount_in_child_bundle",
+                "bundle ./bad_child_mount.bundle\n",
+                "'mount' directive is only allowed in root .context.bundle",
+            ),
+            (
+                "let_dot_builtin",
+                "let .workdir=/tmp\n",
+                "leading-dot builtin variables are read-only",
+            ),
+            (
+                "export_dot_builtin",
+                "export .workdir\n",
+                "leading-dot builtin variables are read-only",
+            ),
+        ):
+            with self.subTest(bad_case=label):
+                (ws_dir / ".context.bundle").write_text(bad_spec, encoding="utf-8")
+                self._trust(ws_dir)
+                r_bad = self._run([str(SCRIPT)], cwd=str(ws_dir))
+                self.assertNotEqual(r_bad.returncode, 0, msg=r_bad.stdout)
+                self.assertIn(expected_err, r_bad.stderr)
+
+
 class TestCompiledSource(AgentsBundleTestCase):
     SPEC = "bundle vitalio/agents-rules\nfile AGENTS.md\n"
     USER = "# Project\n\nUser rules.\n"

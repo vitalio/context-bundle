@@ -11,18 +11,20 @@ from tests.helpers import AgentsBundleTestCase, SCRIPT
 
 class TestRulesEngine(AgentsBundleTestCase):
     def test_builtin_vars_override_in_bundle(self):
-        rp = self._run(
-            [str(SCRIPT), "--bundle", "vitalio/agents-rules:default", "os=macos", "vcs=cvs", "-v", "--plain"],
-            cwd=str(self.tmp),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self._assert_ok(rp)
-        self.assertIn("if os=macos rule vitalio/agents-rules:os/macos -> agents/os/macos.md", rp.stdout)
-        self.assertIn("if vcs=cvs rule vitalio/agents-rules:vcs/cvs -> agents/vcs/cvs.md", rp.stdout)
-        self.assertNotIn("agents/os/linux.md", rp.stdout)
-        self.assertNotIn("agents/vcs/git.md", rp.stdout)
+        for os_arg, vcs_arg in (("os=macos", "vcs=cvs"), (".os=macos", ".vcs=cvs")):
+            with self.subTest(os_arg=os_arg, vcs_arg=vcs_arg):
+                rp = self._run(
+                    [str(SCRIPT), "--bundle", "vitalio/agents-rules:default", os_arg, vcs_arg, "-v", "--plain"],
+                    cwd=str(self.tmp),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self._assert_ok(rp)
+                self.assertIn("if os=macos rule vitalio/agents-rules:os/macos -> agents/os/macos.md", rp.stdout)
+                self.assertIn("if vcs=cvs rule vitalio/agents-rules:vcs/cvs -> agents/vcs/cvs.md", rp.stdout)
+                self.assertNotIn("agents/os/linux.md", rp.stdout)
+                self.assertNotIn("agents/vcs/git.md", rp.stdout)
 
         # Multi-target rule CLI and exclude rejection
         rm = self._run(
@@ -811,6 +813,78 @@ class TestRulesEngine(AgentsBundleTestCase):
                 self.assertIs(kwargs.get("stdin"), sp.DEVNULL)
                 self.assertEqual(kwargs.get("env", {}).get("GIT_TERMINAL_PROMPT"), "0")
 
+
+    def test_leading_dot_builtins_if_interpolation_and_let_rebinding(self):
+        mod = self._load_bundle_module()
+        sub_dir = self.tmp / "sub_wdir"
+        sub_dir.mkdir()
+        bvars = mod.builtin_vars(sub_dir, piped=True, spec_dir=self.tmp)
+        self.assertEqual(bvars[".workdir"], str(sub_dir.resolve()))
+        self.assertEqual(bvars[".dir"], str(self.tmp.resolve()))
+        self.assertEqual(bvars[".piped"], "1")
+        self.assertEqual(bvars["piped"], "1")
+        self.assertIn(bvars[".os"], ("linux", "macos"))
+        self.assertEqual(bvars[".os"], bvars["os"])
+        self.assertEqual(bvars[".vcs"], bvars["vcs"])
+
+        # eval_if_condition interpolates {var:default} tokens before comparison
+        vmap = {
+            ".workdir": "/repo/main",
+            "todo_md.dir": "/repo/other",
+            "same_dir": "/repo/main",
+        }
+        self.assertTrue(mod.eval_if_condition("todo_md.dir!= todo_md.dir!={.workdir:}", vmap))
+        self.assertFalse(mod.eval_if_condition("same_dir!= same_dir!={.workdir:}", vmap))
+        self.assertTrue(mod.eval_if_condition("same_dir={fallback_var:/repo/main}", vmap))
+
+        # collect_directive_items supports mutable local let rebinding and rejects readonly .var / child workdir & mount
+        pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
+        (pkg_dir / "agents" / "rebind_test.md").write_text(
+            "# Description: Rebind rule\n- CMD={cmd:unset} WDIR={.workdir:} DIR={.dir:}\n",
+            encoding="utf-8",
+        )
+        (pkg_dir / "agents" / "rebind_test.bundle").write_text(
+            "let cmd=todo\n"
+            "if todo_md.dir!= todo_md.dir!={.workdir:}\n"
+            "    let cmd=todo -C {todo_md.dir:}\n"
+            "rule rebind_test\n",
+            encoding="utf-8",
+        )
+        items_default = mod.collect_directive_items(
+            "bundle",
+            "vitalio/agents-rules:rebind_test",
+            cli_vars={"todo_md.dir": str(self.tmp.resolve())},
+            work_dir=self.tmp,
+        )
+        self.assertIn("CMD=todo ", items_default[0][2])
+
+        items_rebound = mod.collect_directive_items(
+            "bundle",
+            "vitalio/agents-rules:rebind_test",
+            cli_vars={"todo_md.dir": "/custom/tasks"},
+            work_dir=self.tmp,
+        )
+        self.assertIn("CMD=todo -C /custom/tasks ", items_rebound[0][2])
+
+        items_cli_ovr = mod.collect_directive_items(
+            "bundle",
+            "vitalio/agents-rules:rebind_test",
+            cli_vars={"todo_md.dir": "/custom/tasks", "cmd": "my-todo"},
+            work_dir=self.tmp,
+        )
+        self.assertIn("CMD=my-todo ", items_cli_ovr[0][2])
+
+        for bad_name, bad_line, expected_err in (
+            ("let_dot", "let .os=macos\nrule rebind_test\n", "leading-dot builtin variables are read-only"),
+            ("export_dot", "export .workdir\nrule rebind_test\n", "leading-dot builtin variables are read-only"),
+            ("child_workdir", "workdir .\nrule rebind_test\n", "'workdir' directive is only allowed in root .context.bundle"),
+            ("child_mount", "mount .\nrule rebind_test\n", "'mount' directive is only allowed in root .context.bundle"),
+        ):
+            with self.subTest(bad_case=bad_name):
+                (pkg_dir / "agents" / f"bad_{bad_name}.bundle").write_text(bad_line, encoding="utf-8")
+                with self.assertRaises(SystemExit) as cm:
+                    mod.collect_directive_items("bundle", f"vitalio/agents-rules:bad_{bad_name}", work_dir=self.tmp)
+                self.assertIn(expected_err, str(cm.exception))
 
 class TestPackageOverlay(AgentsBundleTestCase):
     def test_package_slug_variants(self):
