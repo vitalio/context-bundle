@@ -105,7 +105,7 @@ class TestCompile(AgentsBundleTestCase):
             "unknown option": (None, ("--bogus",), "usage:"),
             "url rule": ("rule https://example.com/x.md\n", (), "URL rule"),
             "unknown rule": ("rule vitalio/agents-rules:nope\n", (), "unknown rule 'nope'"),
-            "templated miss": ("rule vitalio/agents-rules:zzz/{x:}\n", (), "no rules match"),
+            "templated miss": ("rule vitalio/agents-rules:zzz/{{x:}}\n", (), "no rules match"),
         }
         spec = self.tmp / ".context.bundle"
         for name, (spec_text, args, needle) in cases.items():

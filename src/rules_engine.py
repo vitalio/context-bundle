@@ -15,11 +15,11 @@ from src.core import cache_dir_path, prog_name
 
 
 VAR_NAME_RE = re.compile(VAR_NAME_PATTERN)
-RULE_VAR_RE = re.compile(rf"\{{({VAR_NAME_PATTERN}):([^{{}}]*)\}}")
+RULE_VAR_RE = re.compile(rf"\{{{{({VAR_NAME_PATTERN})(?::([^{{}}]*))?\}}}}")
 
 
 def _render_rule_vars(text: str, vars_map: dict[str, str]) -> str:
-    return RULE_VAR_RE.sub(lambda m: vars_map.get(m.group(1), m.group(2)), text)
+    return RULE_VAR_RE.sub(lambda m: vars_map.get(m.group(1), m.group(2) or ""), text)
 
 
 def _detect_os_name() -> str:
@@ -271,18 +271,60 @@ def strip_if_blocks_and_lines(raw_text: str, prog: str | None = None) -> list[tu
     return out
 
 
+def _strip_yaml_frontmatter(lines: list[str]) -> tuple[dict[str, str], list[str]]:
+    if not lines or lines[0].strip() != "---":
+        return {}, lines
+    end_idx: int | None = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() in ("---", "..."):
+            end_idx = idx
+            break
+    if end_idx is None:
+        return {}, lines
+    meta: dict[str, str] = {}
+    cur_key: str | None = None
+    for raw_line in lines[1:end_idx]:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if raw_line[:1] in (" ", "\t") and cur_key is not None:
+            part = stripped.strip("\"'")
+            if part:
+                meta[cur_key] = f"{meta[cur_key]} {part}".strip() if meta.get(cur_key) else part
+            continue
+        m = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", stripped)
+        if not m:
+            cur_key = None
+            continue
+        cur_key = m.group(1).lower()
+        val = m.group(2).strip()
+        if val in ("|", ">", "|-", ">-"):
+            meta[cur_key] = ""
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("\"", "'"):
+            val = val[1:-1].strip()
+        meta[cur_key] = val
+    return meta, lines[end_idx + 1 :]
+
+
 def _parse_md_text(raw_text: str, fallback_desc: str) -> tuple[str, str]:
     cleaned = re.sub(r"<!--.*?-->", "", raw_text, flags=re.DOTALL)
-    lines = cleaned.splitlines()
-    desc = fallback_desc
+    fm_meta, lines = _strip_yaml_frontmatter(cleaned.splitlines())
+    desc = fm_meta.get("description") or fm_meta.get("name") or fallback_desc
     body_lines: list[str] = []
     in_fence = False
-    for idx, line in enumerate(lines):
+    seen_nonempty = False
+    for line in lines:
         s = line.strip()
-        if idx == 0 and s.startswith("# Description:"):
-            desc = s.split(":", 1)[1].strip()
+        if not seen_nonempty and not s:
             continue
-        if s.startswith("```"):
+        if not seen_nonempty and s.startswith("# Description:"):
+            desc = s.split(":", 1)[1].strip()
+            seen_nonempty = True
+            continue
+        if s:
+            seen_nonempty = True
+        if s.startswith(chr(96) * 3):
             in_fence = not in_fence
         if not in_fence and re.match(r"^#(?!#)", s):
             continue
@@ -339,12 +381,33 @@ def _load_package_from_dir(
     if a_root.is_dir():
         for p in sorted(a_root.rglob("*.md")):
             if p.is_file() and p.name.upper() not in ("AGENTS.MD", "README.MD"):
-                rel = p.relative_to(a_root).with_suffix("").as_posix().lower()
+                if p.name.upper() == "SKILL.MD" and p.parent != a_root:
+                    rel = p.parent.relative_to(a_root).as_posix().lower()
+                else:
+                    rel = p.relative_to(a_root).with_suffix("").as_posix().lower()
                 rules[rel] = _parse_md_text(p.read_text(encoding="utf-8", errors="replace"), rel)
         for p in sorted(a_root.rglob("*.bundle")):
             if p.is_file():
                 rel = p.relative_to(a_root).with_suffix("").as_posix().lower()
                 bundles[rel] = _parse_md_text(p.read_text(encoding="utf-8", errors="replace"), rel)
+    s_root = pkg_dir / "skills"
+    if s_root.is_dir():
+        for p in sorted(s_root.glob("*/SKILL.md")):
+            if p.is_file():
+                rel = p.parent.relative_to(s_root).as_posix().lower()
+                if rel not in rules:
+                    rules[rel] = _parse_md_text(p.read_text(encoding="utf-8", errors="replace"), rel)
+    if pkg_dir.is_dir():
+        for p in sorted(pkg_dir.glob("*/SKILL.md")):
+            if p.is_file() and p.parent.name not in ("agents", "skills", "CVS") and not p.parent.name.startswith("."):
+                rel = p.parent.name.lower()
+                if rel not in rules:
+                    rules[rel] = _parse_md_text(p.read_text(encoding="utf-8", errors="replace"), rel)
+        root_skill = pkg_dir / "SKILL.md"
+        if root_skill.is_file():
+            rel = pkg_dir.name.lower()
+            if rel not in rules:
+                rules[rel] = _parse_md_text(root_skill.read_text(encoding="utf-8", errors="replace"), rel)
     return dict(sorted(rules.items())), dict(sorted(bundles.items()))
 
 
@@ -595,6 +658,7 @@ def _parse_target_spec(
     refresh: bool = False,
     kind: str = "bundle",
     upstream_rules: dict[str, str] | None = None,
+    extra_work_dir: Path | None = None,
 ) -> tuple[str, str]:
     prog = prog_name()
     if (
@@ -637,6 +701,18 @@ def _parse_target_spec(
             )
             if matched is not None:
                 return ".", s_clean.lower()
+        if kind == "rule":
+            bases = [base_dir]
+            if extra_work_dir is not None and extra_work_dir.resolve() not in bases:
+                bases.append(extra_work_dir.resolve())
+            for cand_base in bases:
+                cand_p = (cand_base / s_clean).resolve()
+                if (
+                    cand_p.is_file()
+                    or (cand_p.is_dir() and (cand_p / "SKILL.md").is_file())
+                    or (not cand_p.suffix and cand_p.with_suffix(".md").is_file())
+                ):
+                    return "__file__", s_clean
         if allow_repo_shorthand and _is_repo_shorthand_spec(s_clean):
             repo_leaf = s_clean.split("@", 1)[0].rsplit("/", 1)[-1].lower()
             return s_clean, repo_leaf
@@ -685,7 +761,7 @@ def _match_rule_in_dict(
     rules_dict: dict[str, tuple[str, str]],
     repo_shorthand: bool = False,
 ) -> str | None:
-    for cand in _strip_item_affixes(name, ("agents/",), (".md",)):
+    for cand in _strip_item_affixes(name, ("agents/", "skills/"), ("/skill.md", ".md", "/skill")):
         leaf = cand.rsplit("/", 1)[-1]
         for probe in (cand, f"{cand}/{leaf}"):
             hit = _match_exact_or_norm(probe, rules_dict)
@@ -785,6 +861,8 @@ def _resolve_package_rel_file(
     for suf in suffixes:
         if not clean.lower().endswith(suf):
             candidates.append(pkg_dir / f"{clean}{suf}")
+    if ".md" in suffixes and not clean.lower().endswith("/skill.md"):
+        candidates.append(pkg_dir / clean / "SKILL.md")
     for cand in candidates:
         resolved = cand.resolve()
         try:
@@ -792,11 +870,12 @@ def _resolve_package_rel_file(
         except ValueError:
             raise SystemExit(f"{prog}: package path escapes package root: {raw_item}")
         if resolved.is_file():
-            rel_key = (
-                rel.with_suffix("").as_posix().lower()
-                if rel.suffix.lower() in suffixes
-                else rel.as_posix().lower()
-            )
+            if resolved.name.upper() == "SKILL.MD" and resolved.parent != pkg_root:
+                rel_key = resolved.parent.relative_to(pkg_root).as_posix().lower()
+            elif rel.suffix.lower() in suffixes:
+                rel_key = rel.with_suffix("").as_posix().lower()
+            else:
+                rel_key = rel.as_posix().lower()
             return rel_key, resolved
     return None
 
@@ -1119,6 +1198,7 @@ def collect_directive_items(
         exec_nodes(parse_bundle_ast(body_text, prog), [])
         return items_out
 
+    eff_wdir = Path(effective_vars[".workdir"]) if effective_vars.get(".workdir") else None
     pkg_id, item_name = _parse_target_spec(
         target_spec,
         default_pkg=default_pkg,
@@ -1127,16 +1207,36 @@ def collect_directive_items(
         refresh=refresh,
         kind="rule",
         upstream_rules=upstream_rules,
+        extra_work_dir=eff_wdir,
     )
     if pkg_id in ("__file__", "__url__"):
         if pkg_id == "__url__":
             fpath = _fetch_url_file(item_name, refresh=refresh)
         else:
-            fpath = Path(item_name).expanduser()
-            if work_dir is not None and not fpath.is_absolute():
-                fpath = (work_dir / fpath).resolve()
-            else:
-                fpath = fpath.resolve()
+            raw_p = Path(item_name).expanduser()
+            search_bases: list[Path] = []
+            if not raw_p.is_absolute():
+                if work_dir is not None:
+                    search_bases.append(work_dir)
+                wdir_str = effective_vars.get(".workdir", "")
+                if wdir_str:
+                    wdir_p = Path(wdir_str)
+                    if wdir_p not in search_bases:
+                        search_bases.append(wdir_p)
+            fpath = (search_bases[0] / raw_p).resolve() if search_bases else raw_p.resolve()
+            for base_cand in (search_bases or [Path.cwd()]):
+                cand_p = (base_cand / raw_p).resolve() if not raw_p.is_absolute() else raw_p.resolve()
+                if cand_p.is_dir() and (cand_p / "SKILL.md").is_file():
+                    fpath = (cand_p / "SKILL.md").resolve()
+                    break
+                if cand_p.is_file():
+                    fpath = cand_p
+                    break
+                if not cand_p.suffix and cand_p.with_suffix(".md").is_file():
+                    fpath = cand_p.with_suffix(".md").resolve()
+                    break
+            if fpath.is_dir() and (fpath / "SKILL.md").is_file():
+                fpath = (fpath / "SKILL.md").resolve()
             if not fpath.is_file() and not fpath.suffix and fpath.with_suffix(".md").is_file():
                 fpath = fpath.with_suffix(".md").resolve()
             if not fpath.is_file():

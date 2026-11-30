@@ -115,4 +115,4 @@ def embedded_rule_text() -> str:
         if not src_rule.is_file():
             raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
         raw = src_rule.read_text(encoding="utf-8")
-    return raw.replace("{cmd:context}", f"{{cmd:{prog_name()}}}")
+    return raw.replace("{{cmd:context}}", f"{{{{cmd:{prog_name()}}}}}")

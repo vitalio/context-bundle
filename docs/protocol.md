@@ -63,7 +63,7 @@ When piped `stdin` begins with a `Key: Value` preamble:
 ## 4. Leading-Dot Engine Builtin Variables (`.var`)
 
 The rules engine exposes read-only leading-dot builtin variables in `if` /
-`elif` conditions and `{.var:default}` template placeholders:
+`elif` conditions and `{{.var:default}}` template placeholders:
 
 | Builtin | Legacy Alias | Value |
 | :--- | :--- | :--- |
@@ -78,9 +78,9 @@ The rules engine exposes read-only leading-dot builtin variables in `if` /
   `leading-dot builtin variables are read-only`.
 - **CLI override for testing:** Explicit CLI overrides such as
   `context .vcs=cvs` or `context .os=macos` are permitted.
-- **Condition value interpolation:** `{var:default}` placeholders inside `if`
+- **Condition value interpolation:** `{{var:default}}` placeholders inside `if`
   and `elif` condition tokens are interpolated before comparing `key=val` or
-  `key!=val` (for example `if todo_md.dir!= todo_md.dir!={.workdir:}`).
+  `key!=val` (for example `if todo_md.dir!= todo_md.dir!={{.workdir}}`).
 - **Mutable local `let` rebinding:** `inherited_vars` are frozen on entry to
   each bundle (variables supplied by CLI, `CONTEXT_BUNDLE_VARS`, upstream
   pipe, a parent bundle, or an earlier sibling `export`). Any local

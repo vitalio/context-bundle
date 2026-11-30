@@ -63,7 +63,7 @@ class TestBundle(AgentsBundleTestCase):
 
         # Verify direct URL rule and bundle loading
         url_rule = self.tmp / "custom_url_rule.md"
-        url_rule.write_text("# Description: Direct URL rule\n- **Direct URL invariant:** Loaded from URL {val:42}.\n", encoding="utf-8")
+        url_rule.write_text("# Description: Direct URL rule\n- **Direct URL invariant:** Loaded from URL {{val:42}}.\n", encoding="utf-8")
         url_bundle = self.tmp / "custom_url.bundle"
         url_bundle.write_text(f"# Description: Direct URL bundle\nrule {url_rule.as_uri()} val=99\n", encoding="utf-8")
         r_url = self._run(
@@ -84,15 +84,15 @@ class TestBundle(AgentsBundleTestCase):
             "    if task=\n"
             "        cmd echo all_tasks\n"
             "    if task!=\n"
-            "        cmd echo focused_task_{task:}\n"
+            "        cmd echo focused_task_{{task:}}\n"
             "    prompt Mode: PLANNING\n"
             "if role=execute\n"
             "    if task=\n"
             "        cmd echo all_tasks\n"
             "        prompt Mode: EXECUTION\n"
             "    if task!=\n"
-            "        cmd echo focused_task_{task:}\n"
-            "        prompt Mode: EXECUTION ({task:})\n",
+            "        cmd echo focused_task_{{task:}}\n"
+            "        prompt Mode: EXECUTION ({{task:}})\n",
             encoding="utf-8",
         )
         (self.tmp / ".context.bundle").write_text(
@@ -201,7 +201,7 @@ class TestBundle(AgentsBundleTestCase):
             "bundle vitalio/agents-rules:core lang=English\n"
             "export lang mode\n"
             "if mode=custom\n"
-            "    prompt Custom mode active ({chat_lang:default})\n",
+            "    prompt Custom mode active ({{chat_lang:default}})\n",
             encoding="utf-8",
         )
         env = {**os.environ, "CONTEXT_BUNDLE_VARS": "lang=Spanish mode=custom chat_lang=French"}
@@ -265,7 +265,7 @@ class TestBundle(AgentsBundleTestCase):
             "    let task=$(printf 'F7')\n"
             "    export role task\n"
             "    file $(printf 'src/target.py\\nmissing/file.py\\n')\n"
-            "    prompt Executing {task:}\n",
+            "    prompt Executing {{task:}}\n",
             encoding="utf-8",
         )
         self._trust()
@@ -636,13 +636,13 @@ class TestBundle(AgentsBundleTestCase):
         )
         sibling_bundle = self.tmp / "sibling.bundle"
         sibling_bundle.write_text(
-            "prompt Sibling sees project={project_id:none} local={local_only:none}\n",
+            "prompt Sibling sees project={{project_id:none}} local={{local_only:none}}\n",
             encoding="utf-8",
         )
         (self.tmp / ".context.bundle").write_text(
             "bundle vitalio/agents-rules:core\n"
             "export chat_lang title\n"
-            "export {opt_hdr:}\n"
+            "export {{opt_hdr:}}\n"
             f"bundle {sub_bundle.as_posix()}\n"
             f"bundle {sibling_bundle.as_posix()}\n",
             encoding="utf-8",
@@ -1157,7 +1157,7 @@ class TestBundle(AgentsBundleTestCase):
         )
         (ext_bundles / "ext_var_only.bundle").write_text(
             "let dyn=$(printf dyn_val)\n"
-            "prompt Dynamic: {dyn:none}\n",
+            "prompt Dynamic: {{dyn:none}}\n",
             encoding="utf-8",
         )
         (ext_bundles / "ext_self_allow.bundle").write_text(
@@ -1226,7 +1226,7 @@ class TestBundle(AgentsBundleTestCase):
         (ext_bundles / "ext_var_only.bundle").write_text(
             "let dyn=$(printf dyn_val)\n"
             "cmd printf ext_cmd_ok\n"
-            "prompt Dynamic: {dyn:none}\n",
+            "prompt Dynamic: {{dyn:none}}\n",
             encoding="utf-8",
         )
         r_dup_ext = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
@@ -1348,7 +1348,7 @@ class TestBundle(AgentsBundleTestCase):
         adapter = self.tmp / "adapter.bundle"
         adapter.write_text(
             "if todo_md.role!=\n"
-            "    let role={todo_md.role:}\n"
+            "    let role={{todo_md.role:}}\n"
             "else if todo_md.prefix=D\n"
             "    let role=design\n"
             "elif todo_md.status=WIP,NEXT\n"
@@ -1361,7 +1361,7 @@ class TestBundle(AgentsBundleTestCase):
         (self.tmp / ".context.bundle").write_text(
             f"bundle {adapter.as_posix()}\n"
             "rule vitalio/agents-rules:core/start vitalio/agents-rules:core/ssot\n"
-            "file first.txt {empty_files:}\n"
+            "file first.txt {{empty_files:}}\n"
             "cmd printf 'BETWEEN_FILES'\n"
             "file second.txt first.txt\n",
             encoding="utf-8",
@@ -1688,13 +1688,13 @@ class TestBundle(AgentsBundleTestCase):
             "# Description: Todo-md adapter\n"
             "rule vitalio/todo-md\n"
             "if todo_md.role!=\n"
-            "    let role={todo_md.role:}\n"
+            "    let role={{todo_md.role:}}\n"
             "elif todo_md.status=WIP,NEXT\n"
             "    let role=work\n"
             "if todo_md.task!=\n"
-            "    let task={todo_md.task:}\n"
+            "    let task={{todo_md.task:}}\n"
             "if todo_md.title!=\n"
-            "    let title={todo_md.title:}\n"
+            "    let title={{todo_md.title:}}\n"
             "export role task title\n",
             encoding="utf-8",
         )
@@ -1708,7 +1708,7 @@ class TestBundle(AgentsBundleTestCase):
             "rule core/ssot\n"
             "rule core/lang lang=English\n"
             "if role!=\n"
-            "    rule role/{role:}\n",
+            "    rule role/{{role:}}\n",
             encoding="utf-8",
         )
 
@@ -1732,7 +1732,7 @@ class TestBundle(AgentsBundleTestCase):
             "let local_var=writer2_local\n"
             f"let dyn_var=$(\"{sys.executable}\" -c \"from pathlib import Path; p = Path({str(counter_file)!r}); n = int(p.read_text()) + 1 if p.exists() else 1; p.write_text(str(n)); print('dyn_val_' + str(n))\")\n"
             "export empty_export shared_var root_let_var cli_var dyn_var\n"
-            "prompt Writer2 sees local={local_var:} shared={shared_var:} dyn={dyn_var:}\n",
+            "prompt Writer2 sees local={{local_var:}} shared={{shared_var:}} dyn={{dyn_var:}}\n",
             encoding="utf-8",
         )
 
@@ -1742,7 +1742,7 @@ class TestBundle(AgentsBundleTestCase):
             f"bundle {child_writer_1.as_posix()}\n"
             f"bundle {child_writer_2.as_posix()}\n"
             "bundle vitalio/agents-rules:adapters/todo-md\n"
-            "prompt Root sees role={role:} task={task:} title={title:} shared={shared_var:} empty={empty_export:} root_let={root_let_var:} cli={cli_var:}\n",
+            "prompt Root sees role={{role:}} task={{task:}} title={{title:}} shared={{shared_var:}} empty={{empty_export:}} root_let={{root_let_var:}} cli={{cli_var:}}\n",
             encoding="utf-8",
         )
         self._trust()
@@ -1796,11 +1796,11 @@ class TestBundle(AgentsBundleTestCase):
             "# Description: Todo-md adapter\n"
             "rule vitalio/todo-md\n"
             "if todo_md.role!=\n"
-            "    let role={todo_md.role:}\n"
+            "    let role={{todo_md.role:}}\n"
             "elif todo_md.status=WIP,NEXT\n"
             "    let role=work\n"
             "if todo_md.task!=\n"
-            "    let task={todo_md.task:}\n"
+            "    let task={{todo_md.task:}}\n"
             "export role task\n",
             encoding="utf-8",
         )
@@ -1825,7 +1825,7 @@ class TestBundle(AgentsBundleTestCase):
             "if vcs=git\n"
             "    rule vcs/git\n"
             "if role!=\n"
-            "    rule role/{role:}\n",
+            "    rule role/{{role:}}\n",
             encoding="utf-8",
         )
 
@@ -1928,7 +1928,7 @@ class TestBundle(AgentsBundleTestCase):
         (ws_dir / "local_helper.bundle").write_text(
             "if .vcs=cvs\n"
             "    rule vitalio/agents-rules:vcs/cvs\n"
-            "prompt helper_wdir={.workdir:} helper_dir={.dir:} helper_os={.os:} helper_vcs={.vcs:}\n",
+            "prompt helper_wdir={{.workdir:}} helper_dir={{.dir:}} helper_os={{.os:}} helper_vcs={{.vcs:}}\n",
             encoding="utf-8",
         )
         # Note: local_helper.bundle is placed BEFORE workdir in .context.bundle to verify Pass 1 pre-pass evaluation
@@ -2150,11 +2150,11 @@ class TestCompiledSource(AgentsBundleTestCase):
         url_dir = self.tmp / "remote_url_dir"
         (url_dir / "nested").mkdir(parents=True)
         (url_dir / "r_dot.md").write_text(
-            "# Description: Dot rule\n- URL dot rule body {v:1}.\n",
+            "# Description: Dot rule\n- URL dot rule body {{v:1}}.\n",
             encoding="utf-8",
         )
         (url_dir / "r_bare.md").write_text(
-            "# Description: Bare rule\n- URL bare rule body {v:1}.\n",
+            "# Description: Bare rule\n- URL bare rule body {{v:1}}.\n",
             encoding="utf-8",
         )
         (url_dir / "nested" / "r_nested.md").write_text(
@@ -2165,7 +2165,7 @@ class TestCompiledSource(AgentsBundleTestCase):
             "rule ./r_nested\n"
             "rule ../r_bare v=from_sub\n"
             "cmd echo url_sub_cmd_ok\n"
-            "prompt url_sub_prompt_piped={.piped:}\n",
+            "prompt url_sub_prompt_piped={{.piped:}}\n",
             encoding="utf-8",
         )
         main_url_bundle = url_dir / "main.bundle"
@@ -2177,7 +2177,7 @@ class TestCompiledSource(AgentsBundleTestCase):
         second_url_bundle = url_dir / "second.bundle"
         second_url_bundle.write_text(
             "bundle nested/sub\n"
-            "prompt second_url_task={todo_md.task:none}\n",
+            "prompt second_url_task={{todo_md.task:none}}\n",
             encoding="utf-8",
         )
 

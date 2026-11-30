@@ -196,10 +196,12 @@ declaration order:
   against the parent bundle's base URL directory via `urljoin` (appending `.md`
   or `.bundle` when omitted), and circular references fail fast.
 - `rule <owner>/<repo>[@<ref>][:<name|path>...] [k=v ...]` (or a local path
-  `./...`, `../...`, or URL) includes one or more atomic `.md` rule files from
-  `agents/` (`<repo>.md`, `default.md`, or the sole rule in `agents/*.md` for
-  package shorthand `<owner>/<repo>[@<ref>]`, or `<name>.md` / an explicit
-  package-relative path).
+  `./...`, `../...`, `<skill_dir>`, or URL) includes one or more atomic `.md`
+  rule or `SKILL.md` files from `agents/` or `skills/` (`<repo>.md`,
+  `default.md`, or the sole rule in `agents/*.md` for package shorthand
+  `<owner>/<repo>[@<ref>]`, `<name>.md`, `<dir>/SKILL.md`, or an explicit
+  package-relative path, stripping leading `# Description:` or YAML
+  `--- ... ---` frontmatter).
 - `file <path|glob|slice...>` includes space-separated repository files, globs
   (`*`, `?`, `[`, and recursive `**`; matches are sorted and `.git` and
   `__pycache__` are skipped), 1-based inclusive line-range slices
@@ -212,7 +214,7 @@ declaration order:
   `===== $ sed -n 'START,ENDp' <path> =====` section with fragment name
   `<path>:START-END`, and overlapping or whole-file spans are merged at first
   occurrence. Empty `file` after variable expansion (such as
-  `file {extra_files:}` when unset) is a no-op.
+  `file {{extra_files}}` when unset) is a no-op.
 - `cmd <shell command>` runs a command in `Workdir` and includes its output.
   Every command in `cmd`, `let <k>=$(<cmd>)`, or `file $(<cmd>)` (including
   `context --tree`, across the root spec, local child bundles, and referenced
@@ -229,7 +231,7 @@ declaration order:
   parent bundle, or an earlier sibling `export`), so any local `let <k>=<v>`
   where `<k> not in inherited_vars` can be rebound top-to-bottom within the
   same bundle (for example `let cmd=todo` followed by
-  `if todo_md.dir!= todo_md.dir!={.workdir:}` -> `let cmd=todo -C {todo_md.dir:}`)
+  `if todo_md.dir!= todo_md.dir!={{.workdir}}` -> `let cmd=todo -C {{todo_md.dir}}`)
   while preserving caller override precedence. Local variables are passed down
   to child `rule` and `bundle` invocations and never leak upward to
   parent/sibling bundles or output preamble headers.
@@ -253,9 +255,11 @@ declaration order:
   and emits `Bundle-Mount: <abs_path_1>, <abs_path_2>, ...` in the output
   preamble.
 - `if <cond>`, `else if <cond>` (synonym `elif <cond>`), `else` guard 4-space
-  Python-style indented blocks without trailing colons or `endif`. `{var:default}`
-  placeholders in condition tokens are interpolated before comparing `key=val`
-  or `key!=val`. Variable names in `if`, `let`, `export`, and `{name:default}`
+  Python-style indented blocks without trailing colons or `endif`. `{{var}}`
+  and `{{var:default}}` placeholders in condition tokens and rule bodies are
+  interpolated before
+  comparing `key=val` or `key!=val` (`{{var}}` defaults to `""`). Variable
+  names in `if`, `let`, `export`, and `{{name}}` / `{{name:default}}`
   support dot-separated producer namespaces (`<owner>.<repo>.<key>` and
   `<repo>.<key>`) as well as read-only leading-dot engine builtins (`.os`,
   `.vcs`, `.piped`, `.workdir`, `.dir`, with legacy `os`, `vcs`, `piped`
@@ -274,7 +278,7 @@ once and writes a self-contained block into `DIR/AGENTS.md`:
   missing block is appended at the end of the file.
 - It embeds the root spec verbatim plus every package `agents/*.md` and
   `agents/*.bundle` file reachable through any `if`/`else` branch. Template
-  targets such as `rule role/{role:}` embed every matching item, so `role=...`
+  targets such as `rule role/{{role}}` embed every matching item, so `role=...`
   still filters rules at bundle time. Rule bodies stay readable Markdown;
   the spec and bundles live in HTML comments.
 - `context` prefers the compiled block in `AGENTS.md` over `.context.bundle`

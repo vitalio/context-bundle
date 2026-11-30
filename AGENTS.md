@@ -14,14 +14,15 @@ rules are loaded via `.context.bundle`.
 - Declarative spec & two-layer prompt-cache stratification: `.bundle` specs
   handle all conditional branching (`if`/`elif`/`else`), lexical `let` bindings,
   session `export` headers, and root workspace directives (`workdir`, `mount`),
-  while `.md` rule bodies remain static Markdown templates (`# Description:`
-  stripping and `{name:default}` substitution only). Collected rules are
+  while `.md` rule bodies remain static Markdown templates (`# Description:` /
+  YAML frontmatter stripping and `{{name}}` / `{{name:default}}` substitution
+  only). Collected rules are
   partitioned into Layer 1 (session- and role-invariant rules plus the embedded
   `vitalio/context-bundle:context` rule) ahead of Layer 2 (role- and
   session-conditional rules) to maximize prompt-cache prefix reuse.
 - Embedded rule boundary (`agents/context.md`): Keep the embedded rule
   (`EMBEDDED_RULE_CONTEXT`, emitted as `vitalio/context-bundle:context`)
-  strictly scoped to in-session agent commands (`{cmd:context} --tree`,
+  strictly scoped to in-session agent commands (`{{cmd:context}} --tree`,
   `--list`, `-h`) without host pre-launch assembly pipelines, `--trust`, or
   `--compile` flags.
 

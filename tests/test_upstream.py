@@ -28,7 +28,7 @@ class TestUpstream(AgentsBundleTestCase):
         (self.tmp / ".context.bundle").write_text(
             "bundle vitalio/agents-rules:core\n"
             "if context_bundle.task!=\n"
-            "    let task={vitalio.context_bundle.task:}\n"
+            "    let task={{vitalio.context_bundle.task:}}\n"
             "    export task\n"
             "cmd echo down_cmd\n",
             encoding="utf-8",
@@ -114,15 +114,15 @@ class TestUpstream(AgentsBundleTestCase):
             "    let role=work\n"
             "export role\n"
             "if vitalio.todo_md.task!=\n"
-            "    let task={todo_md.task:}\n"
+            "    let task={{todo_md.task:}}\n"
             "    export task\n"
             "if todo_md.title!=\n"
-            "    let title={vitalio.todo_md.title:}\n"
+            "    let title={{vitalio.todo_md.title:}}\n"
             "    export title\n"
             "if role=work\n"
             "    let extra_files=b.py\n"
-            "    file {extra_files:}\n"
-            "prompt Local note for {vitalio.todo_md.prefix:}:{task:}\n",
+            "    file {{extra_files:}}\n"
+            "prompt Local note for {{vitalio.todo_md.prefix:}}:{{task:}}\n",
             encoding="utf-8",
         )
         r = self._run([str(SCRIPT)], cwd=str(self.tmp), input=upstream)
@@ -159,7 +159,7 @@ class TestUpstream(AgentsBundleTestCase):
 
     def test_ambiguous_short_repo_alias_omitted_across_different_owners(self):
         (self.tmp / ".context.bundle").write_text(
-            "prompt v={vitalio.todo_md.task:none} a={acme.todo_md.task:none} short={todo_md.task:omitted}\n",
+            "prompt v={{vitalio.todo_md.task:none}} a={{acme.todo_md.task:none}} short={{todo_md.task:omitted}}\n",
             encoding="utf-8",
         )
         upstream = (
@@ -224,7 +224,7 @@ class TestUpstream(AgentsBundleTestCase):
         return {m["id"]: b for m, b in frags if m["kind"] == "rule"}
 
     def test_upstream_rule_fragment_strips_description_and_renders_vars(self):
-        body = "# Description: Tool rule\n- Tool: run {cmd:todo} as {role:none} role"
+        body = "# Description: Tool rule\n- Tool: run {{cmd:todo}} as {{role:none}} role"
         rules = self._upstream_rules("work", body, [])
         text = rules["vitalio/todo-md:todo"]
         self.assertIn("- Tool: run todo as work role", text)
@@ -249,22 +249,22 @@ class TestUpstream(AgentsBundleTestCase):
         todo_pkg = pkg_dir / "vitalio" / "todo-md" / "agents"
         todo_pkg.mkdir(parents=True, exist_ok=True)
         (todo_pkg / "todo.md").write_text(
-            "# Description: Todo rule\n- Run `{cmd:todo}` in `{.workdir:}` (spec `{.dir:}`).\n",
+            "# Description: Todo rule\n- Run `{{cmd:todo}}` in `{{.workdir:}}` (spec `{{.dir:}}`).\n",
             encoding="utf-8",
         )
         adapters_dir = pkg_dir / "agents" / "adapters"
         adapters_dir.mkdir(parents=True, exist_ok=True)
         (adapters_dir / "todo-md.bundle").write_text(
             "let cmd=todo\n"
-            "if todo_md.dir!= todo_md.dir!={.workdir:}\n"
-            "    let cmd=todo -C {todo_md.dir:}\n"
+            "if todo_md.dir!= todo_md.dir!={{.workdir:}}\n"
+            "    let cmd=todo -C {{todo_md.dir:}}\n"
             "rule vitalio/todo-md\n",
             encoding="utf-8",
         )
 
         (target_repo / ".context.bundle").write_text(
             "bundle vitalio/agents-rules:adapters/todo-md\n"
-            "prompt dir={todo_md.dir:} full_dir={vitalio.todo_md.dir:} wdir={todo_md.workdir:} full_wdir={vitalio.todo_md.workdir:}\n",
+            "prompt dir={{todo_md.dir:}} full_dir={{vitalio.todo_md.dir:}} wdir={{todo_md.workdir:}} full_wdir={{vitalio.todo_md.workdir:}}\n",
             encoding="utf-8",
         )
 

@@ -42,7 +42,7 @@ class _PackageCollector:
     """Collect every package .md/.bundle file reachable from a spec across all if/else branches.
 
     Template placeholders in targets become wildcards, so dynamic targets such as
-    role/{role:} embed every matching package item.
+    role/{{role}} embed every matching package item.
     """
 
     def __init__(self, spec_dir: Path, prog: str) -> None:
@@ -67,8 +67,14 @@ class _PackageCollector:
         cand = root / f"{key}{suffix}"
         if cand.is_file():
             return cand
+        if suffix == ".md" and (root / key / "SKILL.md").is_file():
+            return root / key / "SKILL.md"
         for p in sorted(root.rglob(f"*{suffix}")):
-            if p.relative_to(root).with_suffix("").as_posix().lower() == key:
+            if suffix == ".md" and p.name.upper() == "SKILL.MD" and p.parent != root:
+                rel_k = p.parent.relative_to(root).as_posix().lower()
+            else:
+                rel_k = p.relative_to(root).with_suffix("").as_posix().lower()
+            if rel_k == key:
                 return p
         raise self.fail(f"package file for {key!r} not found in {pkg_dir}")
 

@@ -158,7 +158,7 @@ class TestCLI(AgentsBundleTestCase):
             self.assertEqual(fragments[0][0]["chain"], ["vitalio/todo-md"])
         with self.subTest(case="repeatable -b and --bundle in any argument position"):
             local_b = self.tmp / "cli_extra.bundle"
-            local_b.write_text("prompt cli_extra_prompt={role:none}\n", encoding="utf-8")
+            local_b.write_text("prompt cli_extra_prompt={{role:none}}\n", encoding="utf-8")
             (self.tmp / ".context.bundle").write_text("prompt ignored_local_spec\n", encoding="utf-8")
             r = self._run(
                 [

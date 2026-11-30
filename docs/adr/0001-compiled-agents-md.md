@@ -17,7 +17,7 @@ list cannot serve every role.
   fail). The engine itself (two-pass spec evaluation, Layer 1/Layer 2
   stratification, `let`/`export` precedence) runs unchanged, so compiled and
   `.context.bundle` outputs are identical.
-- The reachability walk visits every `if`/`else` branch, and `{name:default}`
+- The reachability walk visits every `if`/`else` branch, and `{{name:default}}`
   placeholders in targets become wildcards over package item keys.
 - Format: line-anchored HTML comment markers; rule bodies stay visible
   Markdown, while the spec and bundles live in HTML comments. Embedded lines

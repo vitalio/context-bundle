@@ -745,7 +745,7 @@ class TestRulesEngine(AgentsBundleTestCase):
                 "# Description: Todo-md adapter\n"
                 "rule vitalio/todo-md\n"
                 "if role!=\n"
-                "    rule role/{role:}\n",
+                "    rule role/{{role:}}\n",
                 encoding="utf-8",
             )
 
@@ -827,26 +827,26 @@ class TestRulesEngine(AgentsBundleTestCase):
         self.assertEqual(bvars[".os"], bvars["os"])
         self.assertEqual(bvars[".vcs"], bvars["vcs"])
 
-        # eval_if_condition interpolates {var:default} tokens before comparison
+        # eval_if_condition interpolates {{var:default}} tokens before comparison
         vmap = {
             ".workdir": "/repo/main",
             "todo_md.dir": "/repo/other",
             "same_dir": "/repo/main",
         }
-        self.assertTrue(mod.eval_if_condition("todo_md.dir!= todo_md.dir!={.workdir:}", vmap))
-        self.assertFalse(mod.eval_if_condition("same_dir!= same_dir!={.workdir:}", vmap))
-        self.assertTrue(mod.eval_if_condition("same_dir={fallback_var:/repo/main}", vmap))
+        self.assertTrue(mod.eval_if_condition("todo_md.dir!= todo_md.dir!={{.workdir:}}", vmap))
+        self.assertFalse(mod.eval_if_condition("same_dir!= same_dir!={{.workdir:}}", vmap))
+        self.assertTrue(mod.eval_if_condition("same_dir={{fallback_var:/repo/main}}", vmap))
 
         # collect_directive_items supports mutable local let rebinding and rejects readonly .var / child workdir & mount
         pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
         (pkg_dir / "agents" / "rebind_test.md").write_text(
-            "# Description: Rebind rule\n- CMD={cmd:unset} WDIR={.workdir:} DIR={.dir:}\n",
+            "# Description: Rebind rule\n- CMD={{cmd:unset}} WDIR={{.workdir:}} DIR={{.dir:}}\n",
             encoding="utf-8",
         )
         (pkg_dir / "agents" / "rebind_test.bundle").write_text(
             "let cmd=todo\n"
-            "if todo_md.dir!= todo_md.dir!={.workdir:}\n"
-            "    let cmd=todo -C {todo_md.dir:}\n"
+            "if todo_md.dir!= todo_md.dir!={{.workdir:}}\n"
+            "    let cmd=todo -C {{todo_md.dir:}}\n"
             "rule rebind_test\n",
             encoding="utf-8",
         )
@@ -885,6 +885,90 @@ class TestRulesEngine(AgentsBundleTestCase):
                 with self.assertRaises(SystemExit) as cm:
                     mod.collect_directive_items("bundle", f"vitalio/agents-rules:bad_{bad_name}", work_dir=self.tmp)
                 self.assertIn(expected_err, str(cm.exception))
+
+    def test_double_brace_vars_single_brace_preservation_and_skill_md_support(self):
+        mod = self._load_bundle_module()
+        # 1. {{var}} defaults to "" and {{var:default}} uses default; single-brace literals are untouched
+        tpl = (
+            "cmd={{cmd}} fallback={{cmd:todo}} unset={{missing}} "
+            "js={timeout: 60_000} obj={rules: raw_rules} "
+            "bash=${XDG_STATE_HOME:-~/.local/state} py={idx:02d}"
+        )
+        rendered_empty = mod._render_rule_vars(tpl, {})
+        self.assertEqual(
+            rendered_empty,
+            "cmd= fallback=todo unset= js={timeout: 60_000} obj={rules: raw_rules} "
+            "bash=${XDG_STATE_HOME:-~/.local/state} py={idx:02d}",
+        )
+        rendered_set = mod._render_rule_vars(tpl, {"cmd": "custom-todo", "missing": "found"})
+        self.assertEqual(
+            rendered_set,
+            "cmd=custom-todo fallback=custom-todo unset=found js={timeout: 60_000} obj={rules: raw_rules} "
+            "bash=${XDG_STATE_HOME:-~/.local/state} py={idx:02d}",
+        )
+        self.assertTrue(mod.eval_if_condition("todo_md.dir!={{.workdir}}", {".workdir": "/a", "todo_md.dir": "/b"}))
+        self.assertFalse(mod.eval_if_condition("todo_md.dir!={{.workdir}}", {".workdir": "/a", "todo_md.dir": "/a"}))
+
+        # 2. _parse_md_text strips leading YAML frontmatter and extracts description / name
+        skill_raw = (
+            "---\n"
+            "name: unblocker-sbr-test\n"
+            "description: \"Use when writing or running sbr_test scenarios.\"\n"
+            "---\n\n"
+            "# Unblocker SBR Test\n\n"
+            "Wait with `{timeout: 60_000}` and `{rules: raw_rules}` in `{{.workdir:~/zon1}}`.\n"
+        )
+        desc, body = mod._parse_md_text(skill_raw, "fallback")
+        self.assertEqual(desc, "Use when writing or running sbr_test scenarios.")
+        self.assertNotIn("name: unblocker-sbr-test", body)
+        self.assertNotIn("# Unblocker SBR Test", body)
+        self.assertIn("{timeout: 60_000}", body)
+        self.assertIn("{rules: raw_rules}", body)
+
+        name_only_raw = "---\nname: custom-skill-name\n---\n# Title\nSkill body line.\n"
+        desc_name, body_name = mod._parse_md_text(name_only_raw, "fallback")
+        self.assertEqual(desc_name, "custom-skill-name")
+        self.assertEqual(body_name, "Skill body line.")
+
+        # 3. _load_package_from_dir discovers skills/*/SKILL.md and <pkg_dir>/*/SKILL.md, and rule resolves <dir>/SKILL.md
+        skills_container = self.tmp / "ext_repo"
+        sbr_dir = skills_container / "pkg" / "svc" / "unblocker" / "skills" / "unblocker-sbr-test"
+        sbr_dir.mkdir(parents=True)
+        (sbr_dir / "SKILL.md").write_text(skill_raw, encoding="utf-8")
+        other_dir = skills_container / "pkg" / "svc" / "unblocker" / "skills" / "unblocking"
+        other_dir.mkdir(parents=True)
+        (other_dir / "SKILL.md").write_text(
+            "---\nname: unblocking\ndescription: End-to-end domain unblocking workflow.\n---\n# Unblocking\nBody.\n",
+            encoding="utf-8",
+        )
+
+        # Listing both the parent directory with skills/ and the skills/ directory itself
+        for list_target in (
+            skills_container / "pkg" / "svc" / "unblocker",
+            skills_container / "pkg" / "svc" / "unblocker" / "skills",
+        ):
+            r_list = self._run([str(SCRIPT), "--list", str(list_target)], cwd=str(self.tmp))
+            self._assert_ok(r_list)
+            self.assertIn("unblocker-sbr-test", r_list.stdout)
+            self.assertIn("Use when writing or running sbr_test scenarios.", r_list.stdout)
+            self.assertIn("unblocking", r_list.stdout)
+            self.assertIn("End-to-end domain unblocking workflow.", r_list.stdout)
+
+        # Including a skill directory via rule (both direct path and relative to workdir)
+        tickets_dir = self.tmp / "tickets_ws"
+        tickets_dir.mkdir()
+        (tickets_dir / ".context.bundle").write_text(
+            f"workdir {skills_container.as_posix()}\n"
+            "rule pkg/svc/unblocker/skills/unblocker-sbr-test\n",
+            encoding="utf-8",
+        )
+        r_bundle = self._run([str(SCRIPT), "--plain"], cwd=str(tickets_dir))
+        self._assert_ok(r_bundle)
+        self.assertIn("{timeout: 60_000}", r_bundle.stdout)
+        self.assertIn("{rules: raw_rules}", r_bundle.stdout)
+        self.assertIn(f"in `{skills_container.resolve().as_posix()}`.", r_bundle.stdout)
+        self.assertNotIn("description: ", r_bundle.stdout)
+
 
 class TestPackageOverlay(AgentsBundleTestCase):
     def test_package_slug_variants(self):

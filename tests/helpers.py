@@ -48,20 +48,20 @@ def _seed_offline_rules_pkg(pkg_dir: Path) -> None:
             "if vcs=cvs\n"
             "    rule vcs/cvs\n"
             "if role!=\n"
-            "    rule role/{role:}\n"
+            "    rule role/{{role:}}\n"
         ),
-        "agents/core/start.md": "# Description: Start priority\n- Start priority, instruction self-audit & dates: Format dates as `{chat_date_fmt:DD/MM/YYYY}`; in files, commits, headers, and logs always use UTC with ISO `YYYY-MM-DD`.\n",
+        "agents/core/start.md": "# Description: Start priority\n- Start priority, instruction self-audit & dates: Format dates as `{{chat_date_fmt:DD/MM/YYYY}}`; in files, commits, headers, and logs always use UTC with ISO `YYYY-MM-DD`.\n",
         "agents/core/ssot.md": "# Description: SSOT\n- Single source of truth & DRY: Define every version in one place.\n",
-        "agents/core/lang.md": "# Description: Language policy\n- Language policy: Write chat prose in {chat_lang:the language the user writes in}; keep code and docs in {lang:English}.\n",
+        "agents/core/lang.md": "# Description: Language policy\n- Language policy: Write chat prose in {{chat_lang:the language the user writes in}}; keep code and docs in {{lang:English}}.\n",
         "agents/os/linux.md": "# Description: Linux shell rules\n- Linux & POSIX shell rules: Enable `set -euo pipefail` in mutating scripts.\n",
         "agents/os/macos.md": "# Description: macOS rules\n- macOS & BSD userland rules: Account for BSD userland differences.\n",
-        "agents/vcs/git.md": "# Description: Git workflow\n- Git workflow & safety: Push to `origin {main_branch:main}`.\n",
+        "agents/vcs/git.md": "# Description: Git workflow\n- Git workflow & safety: Push to `origin {{main_branch:main}}`.\n",
         "agents/vcs/cvs.md": "# Description: CVS workflow\n- CVS workflow & safety: Inspect status via `cvs -nq update` and `cvs diff -u`.\n",
         "agents/role/design.md": "# Description: Universal Designer role\n- Role (Designer): Explore problem space and architecture.\n",
         "agents/role/plan.md": "# Description: Universal Planner role\n- Role (Planner): Decompose and prioritize tasks.\n",
         "agents/role/execute.md": "# Description: Universal Executor role\n- Role (Executor): Focus strictly on delivering the target task.\n",
         "agents/role/audit.md": "# Description: Universal Auditor role\n- Role (Auditor): Audit the requested scope.\n",
-        "agents/stack/python-cli.md": "# Description: Python CLI rules\n- Python CLI engineering invariants: Python {py_min:3.9}+ compatibility.\n",
+        "agents/stack/python-cli.md": "# Description: Python CLI rules\n- Python CLI engineering invariants: Python {{py_min:3.9}}+ compatibility.\n",
         "agents/release/single-file-build.md": "# Description: Single-file build\n- Single-file build from modular `src/`: Edit source modules under `src/`.\n",
         "agents/context.md": "# Description: Bundler rule\n- Context bundler & rules engine (`context`): Use `--tree` and `--list`.\n",
         "agents/context.bundle": "# Description: On-demand context instructions\nrule vitalio/context-bundle:context\nif role!=\n    export role\nif role=design\n    cmd context --list\n",
