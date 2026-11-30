@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Piped upstream bundle pass-through, producer namespacing, and canonical fragment normalization tests."""
 import json
+import shutil
 import unittest
 
 from tests.helpers import AgentsBundleTestCase, SCRIPT
@@ -246,12 +247,6 @@ class TestUpstream(AgentsBundleTestCase):
         mounted_local.mkdir()
 
         pkg_dir = self.tmp / "offline_rules_pkg"
-        todo_pkg = pkg_dir / "vitalio" / "todo-md" / "agents"
-        todo_pkg.mkdir(parents=True, exist_ok=True)
-        (todo_pkg / "todo.md").write_text(
-            "# Description: Todo rule\n- Run `{{cmd:todo}}` in `{{.workdir:}}` (spec `{{.dir:}}`).\n",
-            encoding="utf-8",
-        )
         adapters_dir = pkg_dir / "agents" / "adapters"
         adapters_dir.mkdir(parents=True, exist_ok=True)
         (adapters_dir / "todo-md.bundle").write_text(
@@ -261,6 +256,8 @@ class TestUpstream(AgentsBundleTestCase):
             "rule vitalio/todo-md\n",
             encoding="utf-8",
         )
+        todo_rule_meta = {"kind": "rule", "id": "vitalio/todo-md:todo", "chain": ["vitalio/todo-md"]}
+        todo_rule_body = "# Description: Todo rule\n- Run `{{cmd:todo}}` in `{{.workdir:}}` (spec `{{.dir:}}`)."
 
         (target_repo / ".context.bundle").write_text(
             "bundle vitalio/agents-rules:adapters/todo-md\n"
@@ -280,6 +277,9 @@ class TestUpstream(AgentsBundleTestCase):
             f"Dir: {legacy_dir}\n"
             f"Workdir: {legacy_dir}\n"
             "Task: F46\n\n"
+            f"<!-- bundle:up123:part {json.dumps(todo_rule_meta)} -->\n"
+            f"{todo_rule_body}\n"
+            "<!-- bundle:up123:end -->\n"
         )
         r_diff = self._run([str(SCRIPT)], cwd=str(self.tmp), input=stdin_diff_dir)
         self._assert_ok(r_diff)
@@ -302,6 +302,9 @@ class TestUpstream(AgentsBundleTestCase):
             "Bundle-Boundary: up456\n"
             f"Bundle-Workdir: {target_repo.resolve()}\n"
             f"Dir: {target_repo.resolve()}\n\n"
+            f"<!-- bundle:up456:part {json.dumps(todo_rule_meta)} -->\n"
+            f"{todo_rule_body}\n"
+            "<!-- bundle:up456:end -->\n"
         )
         r_same = self._run([str(SCRIPT)], cwd=str(self.tmp), input=stdin_same_dir)
         self._assert_ok(r_same)
@@ -324,6 +327,90 @@ class TestUpstream(AgentsBundleTestCase):
             f"Run `custom-todo` in `{target_repo.resolve()}` (spec `{target_repo.resolve()}`).",
             r_cli.stdout,
         )
+
+    def test_claimed_upstream_rule_resolves_without_package_dir_on_disk(self):
+        from unittest import mock
+
+        pkg_dir = self.tmp / "offline_rules_pkg"
+        shutil.rmtree(pkg_dir / "vitalio" / "todo-md", ignore_errors=True)
+        (pkg_dir / "agents" / "todo-md.md").unlink(missing_ok=True)
+        (pkg_dir / "agents" / "todo-md.bundle").unlink(missing_ok=True)
+        adapters_dir = pkg_dir / "agents" / "adapters"
+        adapters_dir.mkdir(parents=True, exist_ok=True)
+        (adapters_dir / "todo-md.bundle").write_text(
+            "let cmd=todo -C /custom/todo\n"
+            "rule vitalio/todo-md\n",
+            encoding="utf-8",
+        )
+
+        todo_rule_meta = {"kind": "rule", "id": "vitalio/todo-md:todo", "chain": ["vitalio/todo-md"]}
+        piped_stdin = (
+            "Bundle-Protocol: 1\n"
+            "Bundle-Command: todo F48 -B\n"
+            "Bundle-Name: vitalio/todo-md\n"
+            "Bundle-Boundary: upf48\n"
+            "Task: F48\n"
+            "Status: WIP\n\n"
+            f"<!-- bundle:upf48:part {json.dumps(todo_rule_meta)} -->\n"
+            "# Description: Piped todo rule\n"
+            "- Task management (`{{cmd:todo}}`): Piped body without disk package.\n"
+            "<!-- bundle:upf48:end -->\n"
+        )
+
+        mod = self._load_bundle_module()
+        orig_resolve_pkg = mod._resolve_package_dir
+
+        def guard_resolve_pkg(pkg_id, *args, **kwargs):
+            if "todo-md" in pkg_id:
+                raise AssertionError(f"_resolve_package_dir should not be called for claimed upstream rule {pkg_id!r}")
+            return orig_resolve_pkg(pkg_id, *args, **kwargs)
+
+        for label, spec_body, expected_chain, expected_cmd in (
+            (
+                "adapter_bundle_repo_shorthand",
+                "bundle vitalio/agents-rules:adapters/todo-md\n"
+                "bundle vitalio/agents-rules:core\n",
+                [".context.bundle", "vitalio/agents-rules:adapters/todo-md"],
+                "todo -C /custom/todo",
+            ),
+            (
+                "direct_repo_shorthand",
+                "let cmd=todo -p main\n"
+                "rule vitalio/todo-md\n"
+                "bundle vitalio/agents-rules:core\n",
+                [".context.bundle"],
+                "todo -p main",
+            ),
+            (
+                "direct_qualified_rule",
+                "let cmd=todo -f TODO.md\n"
+                "rule vitalio/todo-md:todo\n"
+                "bundle vitalio/agents-rules:core\n",
+                [".context.bundle"],
+                "todo -f TODO.md",
+            ),
+        ):
+            with self.subTest(case=label):
+                (self.tmp / ".context.bundle").write_text(spec_body, encoding="utf-8")
+                with mock.patch.object(mod, "_resolve_package_dir", side_effect=guard_resolve_pkg):
+                    r = self._run([str(SCRIPT)], cwd=str(self.tmp), input=piped_stdin)
+                self._assert_ok(r)
+                _, frags = self._extract_fragments(r.stdout)
+                rule_frags = [(m, b) for m, b in frags if m["kind"] == "rule"]
+                rule_ids = [m["id"] for m, _ in rule_frags]
+                self.assertEqual(
+                    rule_ids,
+                    [
+                        "vitalio/todo-md:todo",
+                        "vitalio/agents-rules:core/start",
+                        "vitalio/agents-rules:core/ssot",
+                        "vitalio/agents-rules:core/lang",
+                        "vitalio/context-bundle:context",
+                    ],
+                )
+                todo_meta, todo_rendered = rule_frags[0]
+                self.assertEqual(todo_meta["chain"], expected_chain)
+                self.assertIn(f"Task management (`{expected_cmd}`): Piped body without disk package.", todo_rendered)
 
 
 if __name__ == "__main__":

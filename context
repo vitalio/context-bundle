@@ -2081,27 +2081,51 @@ def collect_directive_items(
     s_clean = target_spec.strip()
     is_shorthand = _is_repo_shorthand_spec(s_clean) and pkg_id == s_clean
     raw_item = s_clean.split(":", 1)[1].strip() if ":" in s_clean else item_name
-    pkg_dir = _resolve_package_dir(pkg_id, work_dir=work_dir, refresh=refresh)
-    rules_dict, _ = _load_package_from_dir(pkg_dir)
-
-    rk = _match_rule_in_dict(item_name, rules_dict, repo_shorthand=is_shorthand)
-    if rk is not None:
-        raw_body = rules_dict[rk][1].strip()
-    else:
-        rel_match = None if is_shorthand else _resolve_package_rel_file(pkg_dir, raw_item, (".md",))
-        if rel_match is None:
-            avail_r = sorted(rules_dict.keys())
-            raise SystemExit(
-                f"{prog}: unknown rule {item_name!r} in package {pkg_id!r} (available rules: {', '.join(avail_r)})"
-            )
-        rk, fpath = rel_match
-        raw_body = _parse_md_text(fpath.read_text(encoding="utf-8", errors="replace"), rk)[1].strip()
-
     repo_base = _split_pkg_ref(pkg_id, prog)[0]
+
+    rk: str | None = None
+    raw_body = ""
+    up_raw: str | None = None
+    if upstream_rules:
+        up_pkg_rules: dict[str, tuple[str, str]] = {}
+        up_uid_by_rk: dict[str, str] = {}
+        for match_pkg in (repo_base.lower(), pkg_id.lower()):
+            for up_uid, up_body in upstream_rules.items():
+                if ":" not in up_uid:
+                    continue
+                up_pkg, up_item = up_uid.split(":", 1)
+                up_rk = up_item.strip().lower()
+                if up_pkg.strip().lower() == match_pkg and up_rk:
+                    up_pkg_rules[up_rk] = _parse_md_text(up_body, up_rk)
+                    up_uid_by_rk[up_rk] = up_uid
+        if up_pkg_rules:
+            rk = _match_rule_in_dict(item_name, up_pkg_rules, repo_shorthand=is_shorthand)
+            if rk is not None:
+                claimed_uid = up_uid_by_rk[rk]
+                up_raw = upstream_rules[claimed_uid]
+                if claimed_upstream_rules is not None:
+                    claimed_upstream_rules.add(claimed_uid)
+
+    if rk is None:
+        pkg_dir = _resolve_package_dir(pkg_id, work_dir=work_dir, refresh=refresh)
+        rules_dict, _ = _load_package_from_dir(pkg_dir)
+
+        rk = _match_rule_in_dict(item_name, rules_dict, repo_shorthand=is_shorthand)
+        if rk is not None:
+            raw_body = rules_dict[rk][1].strip()
+        else:
+            rel_match = None if is_shorthand else _resolve_package_rel_file(pkg_dir, raw_item, (".md",))
+            if rel_match is None:
+                avail_r = sorted(rules_dict.keys())
+                raise SystemExit(
+                    f"{prog}: unknown rule {item_name!r} in package {pkg_id!r} (available rules: {', '.join(avail_r)})"
+                )
+            rk, fpath = rel_match
+            raw_body = _parse_md_text(fpath.read_text(encoding="utf-8", errors="replace"), rk)[1].strip()
+
     canonical_uid = f"{pkg_id}:{rk}"
     unpinned_uid = f"{repo_base}:{rk}"
-    up_raw: str | None = None
-    if upstream_rules is not None:
+    if up_raw is None and upstream_rules is not None:
         if canonical_uid in upstream_rules:
             up_raw = upstream_rules[canonical_uid]
             if claimed_upstream_rules is not None:

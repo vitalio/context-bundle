@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bundle assembly, directives, headers, and fragment marker tests for context-bundle."""
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -1902,6 +1903,30 @@ class TestBundle(AgentsBundleTestCase):
         self.assertEqual(
             by_id_piped["vitalio/todo-md:todo"][0]["chain"],
             [".context.bundle", "vitalio/agents-rules:adapters/todo-md"],
+        )
+
+        # 2b. Even when the vitalio/todo-md package directory does not exist on disk at all,
+        #     piped upstream vitalio/todo-md:todo resolves directly from upstream_rules in Layer 1.
+        shutil.rmtree(pkg_dir / "vitalio" / "todo-md")
+        r_piped_no_disk = self._run([str(SCRIPT)], cwd=str(self.tmp), input=piped_bundle)
+        self._assert_ok(r_piped_no_disk)
+        _, frags_no_disk = self._extract_fragments(r_piped_no_disk.stdout)
+        rules_no_disk = [(m, b) for m, b in frags_no_disk if m["kind"] == "rule"]
+        self.assertEqual(
+            [m["id"] for m, _ in rules_no_disk],
+            [
+                *expected_layer1,
+                "vitalio/agents-rules:role/work",
+                "acme/custom:extra",
+            ],
+        )
+        self.assertIn("UPSTREAM_PIPED_TODO_BODY", dict((m["id"], b) for m, b in rules_no_disk)["vitalio/todo-md:todo"])
+
+        # Restore disk fallback package for subsequent sub-checks
+        todo_pkg.mkdir(parents=True, exist_ok=True)
+        (todo_pkg / "todo.md").write_text(
+            "# Description: Todo rule\n- Task management (`todo`): Package fallback body.\n",
+            encoding="utf-8",
         )
 
         # 3. Typo in intra-package rule inside vitalio/agents-rules (role=reivew) fails immediately in vitalio/agents-rules
