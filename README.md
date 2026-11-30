@@ -66,8 +66,8 @@ context role=work task=F1 > bundle.txt
 Pipe task context from `todo` and hand off to `run` (or emit plain text):
 
 ```bash
-todo F1 | context role=work > bundle.txt
-todo F1 | context role=work | run
+todo F1 -B | context > bundle.txt
+todo F1 -B | context | run
 context --plain role=work > plain_bundle.txt
 ```
 
@@ -83,7 +83,7 @@ Render standalone bundles or rules and inspect available package catalogs:
 
 ```bash
 context --list
-context --bundle vitalio/agents-rules:default os=macos --plain
+context --bundle vitalio/agents-rules:default .os=macos --plain
 context --rule vitalio/agents-rules:release/single-file-build
 context --update-cache
 ```
@@ -110,7 +110,7 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 
 | Command | Description |
 | :--- | :--- |
-| `context [k=v ...] [-p TEXT] [FILE ...]` | Build context bundle from the compiled `AGENTS.md` block or `.context.bundle` to `stdout` (`stdin`: `Key: Value` preamble, task ID, or prompt; sets `piped=1` on prompt; empty piped `stdin` exits `2`) |
+| `context [k=v ...] [-p TEXT] [FILE ...]` | Build context bundle from the compiled `AGENTS.md` block or `.context.bundle` to `stdout` (`stdin`: `Key: Value` preamble, task ID, or prompt; sets `.piped=1` on prompt; empty piped `stdin` exits `2`) |
 | `context --bundle <pkg>[:<name>] [k=v]` | Render a bundle's rules, files, commands, and prompts from `agents/` in the regular bundle format without `.context.bundle` (reads no `stdin`; honors `-C`, `-p`, `--plain`, `-v`, `--refresh`) |
 | `context --rule <pkg>[:<name...>] [k=v]` | Render one or more rules from `agents/` (`<owner>/<repo>[@ref][:<name\|path>]`, `./path`, or URL) to `stdout` |
 | `context --list \| -l [pkg]` | List bundles, rules, and built-in variables (default: local `agents/` and `.context.bundle`) |
@@ -161,8 +161,8 @@ Starter `.context.bundle` example:
 
 ```text
 bundle vitalio/agents-rules:core
-bundle vitalio/agents-rules:coding/python py_min=3.9
-bundle vitalio/agents-rules:coding/cli
+bundle vitalio/agents-rules:lang/python py_min=3.9
+bundle vitalio/agents-rules:cli
 rule vitalio/agents-rules:release/semver
 bundle vitalio/agents-rules:adapters/todo-md
 
@@ -200,8 +200,8 @@ declaration order:
   (`*`, `?`, `[`, and recursive `**`; matches are sorted and `.git` and
   `__pycache__` are skipped), 1-based inclusive line-range slices
   `path:START-END` or `path:LINE`, or `$(<cmd>)` output. All `file` directives
-  in root `.context.bundle` and nested bundles are restricted to the repository
-  `Workdir` boundary (`spec_dir`), rejecting paths, globs, or symlinks that
+  in root `.context.bundle` and nested bundles are restricted to the target
+  `Workdir` boundary (`.workdir`), rejecting paths, globs, or symlinks that
   resolve outside the repository while keeping explicit CLI file arguments
   (`context /path/to/file`) unrestricted. An argument naming an existing file
   is always included whole; a slice is emitted as a
@@ -337,9 +337,9 @@ the assembled body sections (`===== Rules =====`,
   `todo_md.prefix`, `todo_md.status`, `todo_md.title`,
   `todo_md.role`) while rejecting duplicate producer names in the same
   pipeline. A single-token body sets `task=<ID>` (or `<producer>.task=<ID>`),
-  any remaining body text is prepended to the prompt, and built-in `piped=1` is
+  any remaining body text is prepended to the prompt, and built-in `.piped=1` (legacy alias `piped=1`) is
   exposed when `stdin` prompt text is present so bundles can guard duplicate
-  output with `if piped!=1`. When `stdin` is an actual pipe (FIFO) that
+  output with `if .piped!=1`. When `stdin` is an actual pipe (FIFO) that
   delivers empty input, `context` writes an error to `stderr` and exits `2`
   before running any directives; non-FIFO non-TTY `stdin` such as `/dev/null`
   is still accepted.
