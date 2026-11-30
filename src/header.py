@@ -51,7 +51,7 @@ HELP_SECTIONS = (
             (
                 "{prog} [k=v ...] [FILE ...]",
                 "Build context bundle from the compiled AGENTS.md block or .context.bundle to "
-                "stdout (stdin: Key: Value preamble, task ID, or prompt; sets piped=1 on prompt; "
+                "stdout (stdin: Key: Value preamble, task ID, or prompt; sets .piped=1 on prompt; "
                 "empty piped stdin exits 2)",
             ),
             (

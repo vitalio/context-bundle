@@ -259,11 +259,12 @@ def strip_if_blocks_and_lines(raw_text: str, prog: str | None = None) -> list[tu
     def walk(nodes: list[tuple[str, object]], stack: list[str]) -> None:
         for kind, payload in nodes:
             if kind == "line":
-                comb = " ".join(c for c in stack if c and c != "else") or None
+                comb = " ".join(c for c in stack if c) or None
                 out.append((comb, str(payload)))
             elif kind == "if_chain":
-                for _cond, trace_c, body in payload:  # type: ignore[misc]
-                    walk(body, [*stack, trace_c])
+                for idx, (_cond, trace_c, body) in enumerate(payload):  # type: ignore[misc]
+                    label = trace_c if idx == 0 or trace_c == "else" else f"elif {trace_c}"
+                    walk(body, [*stack, label])
 
     walk(parse_bundle_ast(raw_text, p), [])
     return out
@@ -1267,7 +1268,12 @@ def _write_catalog_section(
             target_tag = f"{target_prefix}{k}"
             sys.stdout.write(f"  {target_tag:<38}  {desc}\n")
             for cond_expr, line in strip_if_blocks_and_lines(body):
-                cond_s = f"if {cond_expr} " if cond_expr else ""
+                if not cond_expr:
+                    cond_s = ""
+                elif cond_expr == "else" or cond_expr.startswith("elif "):
+                    cond_s = f"{cond_expr} "
+                else:
+                    cond_s = f"if {cond_expr} "
                 sys.stdout.write(f"  {'':<38}    {cond_s}{line}\n")
     if rules_dict or include_empty_rules_header:
         sys.stdout.write(f"\nAtomic rules in '{pkg_label}' (use as 'rule {target_prefix}<rule>'):\n")
