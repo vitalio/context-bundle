@@ -2116,16 +2116,192 @@ class TestCompiledSource(AgentsBundleTestCase):
             r = self._run([str(SCRIPT), "-f", "missing.bundle"], cwd=str(self.tmp))
             self.assertEqual(r.returncode, 2)
             self.assertIn("bundle source not found: missing.bundle", r.stderr)
-        with self.subTest(case="--bundle rejects -f"):
-            r = self._run([str(SCRIPT), "--bundle", "vitalio/agents-rules", "-f", "AGENTS.md"], cwd=str(self.tmp))
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("cannot be combined with --bundle", r.stderr)
+        with self.subTest(case="-f combined with repeatable -b/--bundle overlays onto selected source"):
+            extra_b = self.tmp / "overlay_extra.bundle"
+            extra_b.write_text("prompt from-overlay-extra\n", encoding="utf-8")
+            r_comp = self._run(
+                [str(SCRIPT), "-f", "AGENTS.md", "-b", str(extra_b)],
+                cwd=str(self.tmp),
+            )
+            self._assert_ok(r_comp)
+            _n1, frags_comp = self._extract_fragments(r_comp.stdout)
+            prompt_frags = [f for f in frags_comp if f[0].get("kind") == "prompt"]
+            self.assertEqual(len(prompt_frags), 1)
+            self.assertIn("from-compiled\n\nfrom-overlay-extra", prompt_frags[0][1])
+
+            r_spec = self._run(
+                [str(SCRIPT), "-f", ".context.bundle", "--bundle", str(extra_b)],
+                cwd=str(self.tmp),
+            )
+            self._assert_ok(r_spec)
+            self.assertIn("from-spec\n\nfrom-overlay-extra", r_spec.stdout)
         with self.subTest(case="no source"):
             (self.tmp / ".context.bundle").unlink()
             (self.tmp / "AGENTS.md").write_text("# Only user\n", encoding="utf-8")
             r = self._run([str(SCRIPT)], cwd=str(self.tmp))
             self.assertEqual(r.returncode, 2)
             self.assertIn(".context.bundle not found", r.stderr)
+
+
+    def test_repeatable_bundle_stdin_piping_overlay_trust_and_relative_url_imports(self):
+        mod = self._load_bundle_module()
+
+        # 1. Relative rule & bundle imports inside URL bundles (./foo.md, foo, ./sub.bundle, sub)
+        url_dir = self.tmp / "remote_url_dir"
+        (url_dir / "nested").mkdir(parents=True)
+        (url_dir / "r_dot.md").write_text(
+            "# Description: Dot rule\n- URL dot rule body {v:1}.\n",
+            encoding="utf-8",
+        )
+        (url_dir / "r_bare.md").write_text(
+            "# Description: Bare rule\n- URL bare rule body {v:1}.\n",
+            encoding="utf-8",
+        )
+        (url_dir / "nested" / "r_nested.md").write_text(
+            "# Description: Nested rule\n- URL nested rule body.\n",
+            encoding="utf-8",
+        )
+        (url_dir / "nested" / "sub.bundle").write_text(
+            "rule ./r_nested\n"
+            "rule ../r_bare v=from_sub\n"
+            "cmd echo url_sub_cmd_ok\n"
+            "prompt url_sub_prompt_piped={.piped:}\n",
+            encoding="utf-8",
+        )
+        main_url_bundle = url_dir / "main.bundle"
+        main_url_bundle.write_text(
+            "rule ./r_dot.md v=from_main\n"
+            "bundle ./nested/sub.bundle\n",
+            encoding="utf-8",
+        )
+        second_url_bundle = url_dir / "second.bundle"
+        second_url_bundle.write_text(
+            "bundle nested/sub\n"
+            "prompt second_url_task={todo_md.task:none}\n",
+            encoding="utf-8",
+        )
+
+        # 2. Standalone repeatable -b / --bundle ignores local .context.bundle, reads piped stdin, and trusts CLI bundle cmds
+        (self.tmp / ".context.bundle").write_text(
+            "cmd echo untrusted_local_should_be_ignored\n"
+            "prompt local_spec_should_be_ignored\n",
+            encoding="utf-8",
+        )
+        piped_preamble = (
+            "Bundle-Name: vitalio/todo-md\n"
+            "Task: F47\n"
+            "Role: execute\n"
+            "\n"
+            "Piped task prompt body\n"
+        )
+        r_standalone = self._run(
+            [
+                str(SCRIPT),
+                "-b",
+                main_url_bundle.as_uri(),
+                "--bundle",
+                second_url_bundle.as_uri(),
+            ],
+            cwd=str(self.tmp),
+            input=piped_preamble,
+        )
+        self._assert_ok(r_standalone)
+        self.assertNotIn("untrusted_local_should_be_ignored", r_standalone.stdout)
+        self.assertNotIn("local_spec_should_be_ignored", r_standalone.stdout)
+        self.assertIn("URL dot rule body from_main.", r_standalone.stdout)
+        self.assertIn("URL nested rule body.", r_standalone.stdout)
+        self.assertIn("URL bare rule body from_sub.", r_standalone.stdout)
+        self.assertIn("===== $ echo url_sub_cmd_ok =====\nurl_sub_cmd_ok", r_standalone.stdout)
+        self.assertIn("Piped task prompt body", r_standalone.stdout)
+        self.assertIn("url_sub_prompt_piped=1", r_standalone.stdout)
+        self.assertIn("second_url_task=F47", r_standalone.stdout)
+        _nonce, st_frags = self._extract_fragments(r_standalone.stdout)
+        st_rule_chains = [f[0]["chain"] for f in st_frags if f[0].get("kind") == "rule" and f[0].get("id") != "vitalio/context-bundle:context"]
+        self.assertIn([main_url_bundle.as_uri()], st_rule_chains)
+        self.assertIn([main_url_bundle.as_uri(), (url_dir / "nested" / "sub.bundle").as_uri()], st_rule_chains)
+
+        # 3. Piped upstream context-bundle-protocol stream into -b / --bundle unpacks and chains Bundle-Command
+        r_stage1 = self._run(
+            [str(SCRIPT), "-b", "vitalio/todo-md", "-p", "Stage 1 prompt"],
+            cwd=str(self.tmp),
+        )
+        self._assert_ok(r_stage1)
+        r_stage2 = self._run(
+            [str(SCRIPT), "-b", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+            input=r_stage1.stdout,
+        )
+        self._assert_ok(r_stage2)
+        self.assertIn(
+            f"Bundle-Command: context -b vitalio/todo-md -p 'Stage 1 prompt' | context -b {main_url_bundle.as_uri()}",
+            r_stage2.stdout,
+        )
+        self.assertIn("Task management (`todo`)", r_stage2.stdout)
+        self.assertIn("Stage 1 prompt", r_stage2.stdout)
+        self.assertIn("url_sub_prompt_piped=1", r_stage2.stdout)
+
+        # 4. Overlay mode (-f .context.bundle -b <url> and -f AGENTS.md -b <url>) and trust separation
+        mount_dir = self.tmp / "overlay_mount"
+        mount_dir.mkdir(exist_ok=True)
+        # Declarative untrusted .context.bundle (no cmd) + CLI -b <url> (with cmd) succeeds without trusting .context.bundle
+        (self.tmp / ".context.bundle").write_text(
+            f"mount {mount_dir.name}\n"
+            "rule vitalio/agents-rules:core/ssot\n"
+            "prompt base_spec_prompt\n",
+            encoding="utf-8",
+        )
+        r_overlay_spec = self._run(
+            [str(SCRIPT), "-f", ".context.bundle", "-b", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+        )
+        self._assert_ok(r_overlay_spec)
+        self.assertIn(f"Bundle-Mount: {mount_dir.resolve()}", r_overlay_spec.stdout)
+        self.assertIn("Single source of truth & DRY", r_overlay_spec.stdout)
+        self.assertIn("URL dot rule body from_main.", r_overlay_spec.stdout)
+        self.assertIn("===== $ echo url_sub_cmd_ok =====\nurl_sub_cmd_ok", r_overlay_spec.stdout)
+        _n_ov, ov_frags = self._extract_fragments(r_overlay_spec.stdout)
+        ov_cmd_frags = [f for f in ov_frags if f[0].get("kind") == "cmd"]
+        self.assertEqual(len(ov_cmd_frags), 1)
+        self.assertEqual(
+            ov_cmd_frags[0][0]["chain"],
+            [".context.bundle", main_url_bundle.as_uri(), (url_dir / "nested" / "sub.bundle").as_uri()],
+        )
+
+        # Untrusted base -f AGENTS.md (declarative) + CLI -b <url> (with cmd) succeeds offline for base + URL overlay
+        self._write_compiled(mod, "bundle vitalio/agents-rules:core\nprompt base_compiled_prompt\n")
+        r_overlay_agents = self._run(
+            [str(SCRIPT), "-f", "AGENTS.md", "--bundle", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+            env=self._offline_env(),
+        )
+        self._assert_ok(r_overlay_agents)
+        self.assertIn("Single source of truth & DRY", r_overlay_agents.stdout)
+        self.assertIn("===== $ echo url_sub_cmd_ok =====\nurl_sub_cmd_ok", r_overlay_agents.stdout)
+        self.assertIn("base_compiled_prompt", r_overlay_agents.stdout)
+
+        # Untrusted base -f .context.bundle containing a shell cmd still fails even when -b <url> is passed
+        (self.tmp / ".context.bundle").write_text(
+            "cmd echo untrusted_base_cmd\n",
+            encoding="utf-8",
+        )
+        r_untrusted_base = self._run(
+            [str(SCRIPT), "-f", ".context.bundle", "-b", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+        )
+        self.assertNotEqual(r_untrusted_base.returncode, 0)
+        self.assertIn("untrusted .context.bundle", r_untrusted_base.stderr)
+        self.assertIn("untrusted_base_cmd", r_untrusted_base.stderr)
+
+        # Untrusted base -f AGENTS.md containing a shell cmd still fails even when -b <url> is passed
+        self._write_compiled(mod, "cmd echo untrusted_compiled_cmd\n")
+        r_untrusted_agents = self._run(
+            [str(SCRIPT), "-f", "AGENTS.md", "-b", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+            env=self._offline_env(),
+        )
+        self.assertNotEqual(r_untrusted_agents.returncode, 0)
+        self.assertIn("untrusted AGENTS.md", r_untrusted_agents.stderr)
+        self.assertIn("untrusted_compiled_cmd", r_untrusted_agents.stderr)
 
 
 if __name__ == "__main__":

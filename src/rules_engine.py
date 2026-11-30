@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 from src.header import AGENTS_MD_NAME, SPEC_FILE_NAME, VAR_NAME_PATTERN, VERSION
@@ -508,6 +509,19 @@ def _is_local_path_spec(spec: str) -> bool:
     return s in (".", "..") or s.startswith(("./", "../", "~/", "/"))
 
 
+def _is_url_spec(spec: str) -> bool:
+    return spec.strip().startswith(("http://", "https://", "file://"))
+
+
+def _resolve_relative_url_target(target: str, base_url: str, kind: str = "bundle") -> str:
+    s = target.strip()
+    ext = ".md" if kind == "rule" else ".bundle"
+    if not s.lower().endswith(ext):
+        s = f"{s}{ext}"
+    base = base_url if base_url.endswith("/") else urllib.parse.urljoin(base_url, ".")
+    return urllib.parse.urljoin(base, s)
+
+
 def _is_repo_shorthand_spec(spec: str) -> bool:
     s = spec.strip()
     if ":" in s or _is_local_path_spec(s) or s.startswith(("http://", "https://", "file://")):
@@ -583,6 +597,14 @@ def _parse_target_spec(
     upstream_rules: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     prog = prog_name()
+    if (
+        default_pkg
+        and _is_url_spec(default_pkg)
+        and not _is_url_spec(spec)
+        and ":" not in spec
+        and not spec.strip().startswith(("/", "~/"))
+    ):
+        return "__url__", _resolve_relative_url_target(spec, default_pkg, kind=kind)
     if ":" not in spec and _is_local_path_spec(spec):
         return "__file__", spec.strip()
     if spec.startswith(("http://", "https://", "file://")):
@@ -841,7 +863,8 @@ def _resolve_bundle_context(
         if pkg_id == "__url__":
             fpath = _fetch_url_file(item_name, refresh=refresh)
             raw = fpath.read_text(encoding="utf-8", errors="replace")
-            return item_name, _parse_md_text(raw, fpath.stem)[1], None, None, None
+            base_url = urllib.parse.urljoin(item_name, ".")
+            return item_name, _parse_md_text(raw, fpath.stem)[1], base_url, None, None
         fpath = Path(item_name).expanduser()
         if work_dir is not None and not fpath.is_absolute():
             fpath = (work_dir / fpath).resolve()
@@ -975,7 +998,7 @@ def collect_directive_items(
             raise SystemExit(f"{prog}: circular bundle reference detected: {cycle_path}")
         next_bundles = [*next_bundles, (canonical_id, bundle_spec)]
         bundle_chain = [*base_chain, bundle_spec]
-        base_url = item_name.rsplit("/", 1)[0] if (pkg_id == "__url__" and "/" in item_name) else None
+        base_url = child_pkg if (pkg_id == "__url__" and child_pkg is not None) else None
         sub_wdir = work_dir if child_pkg is not None else (child_bdir if child_bdir is not None else work_dir)
         inherited_vars: set[str] = {k for k, v in (cli_vars or {}).items() if v != ""}
         local_vars = dict(effective_vars)
@@ -1051,8 +1074,13 @@ def collect_directive_items(
                 full_cond = " ".join(c for c in (cond_expr, cond_s) if c) or None
                 for sub_target in sub_targets:
                     step_label = f"if {cond_s} {sub_kind} {sub_target}" if cond_s else f"{sub_kind} {sub_target}"
-                    if base_url and ":" not in sub_target and sub_target.endswith((".md", ".bundle")):
-                        qual_target = f"{base_url}/{sub_target}"
+                    if (
+                        base_url
+                        and not _is_url_spec(sub_target)
+                        and ":" not in sub_target
+                        and not sub_target.strip().startswith(("/", "~/"))
+                    ):
+                        qual_target = _resolve_relative_url_target(sub_target, base_url, kind=sub_kind)
                     elif (
                         child_pkg is not None
                         and child_pkg_dir is not None

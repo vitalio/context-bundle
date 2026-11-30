@@ -40,6 +40,8 @@ from src.rules_engine import (
     _is_external_bundle_source,
     _is_local_path_spec,
     _is_nested_repo_shorthand,
+    _is_url_spec,
+    _resolve_relative_url_target,
     _rule_template_is_invariant,
     _parse_directive_tokens,
     _parse_md_text,
@@ -643,6 +645,14 @@ def _qualify_nested_target(
     prog: str,
     kind: str = "bundle",
 ) -> str:
+    if (
+        default_pkg is not None
+        and _is_url_spec(default_pkg)
+        and not _is_url_spec(target)
+        and ":" not in target
+        and not target.strip().startswith(("/", "~/"))
+    ):
+        return _resolve_relative_url_target(target, default_pkg, kind=kind)
     if _is_local_path_spec(target) and not Path(target).expanduser().is_absolute():
         if default_pkg is not None and pkg_dir is not None and bundle_dir is not None:
             resolved = (bundle_dir / target).resolve()
@@ -1050,7 +1060,7 @@ def _parse_spec_pass(
                     if (
                         default_pkg is not None
                         and ":" not in target
-                        and not _is_local_path_spec(target)
+                        and (not _is_local_path_spec(target) or _is_url_spec(default_pkg))
                     )
                     else target
                 )
@@ -1135,6 +1145,7 @@ def parse_spec(
     subshell_cache: dict[tuple[str, str], str] | None = None,
     spec_dir: Path | None = None,
     runtime_state: dict[str, object] | None = None,
+    cli_spec_text: str | None = None,
 ) -> list[tuple[str, str, str | None, list[str]]]:
     init_cli = {k: v for k, v in (cli_vars or {}).items() if v != ""}
     eff_session: dict[str, str] = (
@@ -1181,10 +1192,34 @@ def parse_spec(
         runtime_state=rt_state,
         live_session_vars=pass1_live,
     )
+    if cli_spec_text:
+        _parse_spec_pass(
+            cli_spec_text,
+            work_dir=rt_state["wdir"],  # type: ignore[arg-type]
+            cli_vars=cli_vars,
+            refresh=refresh,
+            resolved_vars=resolved_vars,
+            piped=piped,
+            chain=chain,
+            active_bundles=active_bundles,
+            default_pkg=default_pkg,
+            pkg_dir=pkg_dir,
+            bundle_dir=bundle_dir,
+            is_external=is_external,
+            external_chains=external_chains,
+            session_vars=eff_session,
+            root_spec_file=None,
+            root_trust_state={"trusted": True},
+            prepass_only=True,
+            subshell_cache=eff_cache,
+            spec_dir=eff_spec_dir,
+            runtime_state=rt_state,
+            live_session_vars=pass1_live,
+        )
 
     # Pass 2: declaration-order content collection with resolved session_vars and wdir from Pass 1
     pass2_live: dict[str, str] = dict(init_cli)
-    return _parse_spec_pass(
+    out_entries = _parse_spec_pass(
         text,
         work_dir=rt_state["wdir"],  # type: ignore[arg-type]
         cli_vars=cli_vars,
@@ -1207,6 +1242,33 @@ def parse_spec(
         runtime_state=rt_state,
         live_session_vars=pass2_live,
     )
+    if cli_spec_text:
+        out_entries.extend(
+            _parse_spec_pass(
+                cli_spec_text,
+                work_dir=rt_state["wdir"],  # type: ignore[arg-type]
+                cli_vars=cli_vars,
+                refresh=refresh,
+                resolved_vars=resolved_vars,
+                piped=piped,
+                chain=chain,
+                active_bundles=active_bundles,
+                default_pkg=default_pkg,
+                pkg_dir=pkg_dir,
+                bundle_dir=bundle_dir,
+                is_external=is_external,
+                external_chains=external_chains,
+                session_vars=eff_session,
+                root_spec_file=None,
+                root_trust_state={"trusted": True},
+                prepass_only=False,
+                subshell_cache=eff_cache,
+                spec_dir=eff_spec_dir,
+                runtime_state=rt_state,
+                live_session_vars=pass2_live,
+            )
+        )
+    return out_entries
 
 
 def _run_spec_command(cmd_str: str, cwd: Path) -> tuple[int, str, int]:
@@ -1351,6 +1413,7 @@ def build_bundle(
     spec_text: str | None = None,
     upstream: PipedInput | None = None,
     spec_path: Path | None = None,
+    cli_bundles: list[str] | None = None,
 ) -> tuple[str, list[str]]:
     prog = prog_name()
     if work_dir is not None:
@@ -1367,11 +1430,19 @@ def build_bundle(
     block: CompiledBlock | None = None
     spec_file: Path | None = None
     notes: list[str] = []
-    if spec_text is None:
+    cli_bundle_lines = "\n".join(f"bundle {shlex.quote(t)}" for t in (cli_bundles or []))
+    cli_spec_text: str | None = None
+    if spec_text is not None:
+        spec_source = spec_text
+        if cli_bundle_lines:
+            cli_spec_text = cli_bundle_lines
+    elif cli_bundles and spec_path is None:
+        spec_source = cli_bundle_lines
+    else:
         spec_file, block, notes = _select_spec_source(wdir, spec_path, prog)
         spec_source = block.spec_text if block is not None else spec_file.read_text(encoding="utf-8")
-    else:
-        spec_source = spec_text
+        if cli_bundle_lines:
+            cli_spec_text = cli_bundle_lines
     overlay = _open_compiled_overlay(block)
     try:
         return _assemble_bundle(
@@ -1389,6 +1460,7 @@ def build_bundle(
             records=records,
             plain=plain,
             upstream=upstream,
+            cli_spec_text=cli_spec_text,
         )
     finally:
         _close_compiled_overlay(overlay)
@@ -1409,6 +1481,7 @@ def _assemble_bundle(
     records: list[dict[str, object]] | None,
     plain: bool,
     upstream: PipedInput | None,
+    cli_spec_text: str | None = None,
 ) -> tuple[str, list[str]]:
     prog = prog_name()
     spec_dir = spec_file.parent if spec_file is not None else wdir
@@ -1435,6 +1508,7 @@ def _assemble_bundle(
         root_trust_state=root_trust_state,
         spec_dir=spec_dir,
         runtime_state=runtime_state,
+        cli_spec_text=cli_spec_text,
     )
     wdir = runtime_state["wdir"]  # type: ignore[assignment]
     session_vars.update(resolved_vars)
@@ -1757,6 +1831,7 @@ def cmd_bundle(
     verbose = False
     plain = env_plain()
     spec_path: Path | None = None
+    bundle_targets: list[str] = [bundle_target] if bundle_target is not None else []
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -1769,6 +1844,14 @@ def cmd_bundle(
         elif a == "--plain":
             plain = True
             i += 1
+        elif a in ("-b", "--bundle"):
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                raise SystemExit(
+                    f"{prog}: usage: {prog} --bundle <target> [-b|--bundle <target> ...] "
+                    f"[-f FILE] [k=v] [-C DIR] [-p TEXT] [--plain] [-v] [--refresh]"
+                )
+            bundle_targets.append(argv[i + 1])
+            i += 2
         elif a in ("-p", "--prompt"):
             if i + 1 >= len(argv):
                 raise SystemExit(f"{prog}: {a} requires an argument")
@@ -1794,13 +1877,10 @@ def cmd_bundle(
             extra_files.append(a)
             i += 1
 
-    if bundle_target is not None and spec_path is not None:
-        raise SystemExit(f"{prog}: -f/--file cannot be combined with --bundle")
-
     piped_workdir: str | None = None
     has_piped_prompt = False
     upstream: PipedInput | None = None
-    if bundle_target is None and not sys.stdin.isatty():
+    if not sys.stdin.isatty():
         try:
             piped_raw = sys.stdin.read()
         except Exception:
@@ -1835,9 +1915,9 @@ def cmd_bundle(
         raw_argv=raw_argv if raw_argv is not None else argv,
         piped=has_piped_prompt,
         plain=plain,
-        spec_text=None if bundle_target is None else f"bundle {shlex.quote(bundle_target)}",
         upstream=upstream,
         spec_path=spec_path,
+        cli_bundles=bundle_targets or None,
     )
     for w in warnings:
         sys.stderr.write(f"{prog}: warning: {w}\n")

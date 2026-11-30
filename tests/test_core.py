@@ -53,7 +53,7 @@ class TestCoreHelpers(unittest.TestCase):
         self.assertFalse(hasattr(header, "DEFAULT_RULES_PKG"))
         self.assertIn("local agents/ and .context.bundle", " ".join(text.split()))
         self.assertIn("  context [k=v ...] [FILE ...]", text)
-        self.assertIn("  --bundle <pkg>[:<name>] [k=v]", text)
+        self.assertIn("  -b, --bundle <target> [k=v]", text)
         self.assertIn("  --rule <pkg>[:<name...>] [k=v]", text)
         self.assertNotIn("{prog}", text)
         self.assertNotIn("{default_pkg}", text)

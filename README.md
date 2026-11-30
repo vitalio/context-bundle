@@ -20,8 +20,9 @@ composes cleanly in Unix pipelines.
   exported `Key: Value` headers with 4-kind JSON fragment markers (`rule`,
   `file`, `cmd`, `prompt`), chain upstream tools such as `todo` and downstream
   runners such as `run`, or switch to pure Markdown/text via `--plain`.
-- **Standalone bundle & rule inspection:** render remote or local bundles and
-  rules directly from `agents/` without a local `.context.bundle`, and browse
+- **Flexible CLI bundle loading & `-f` overlays (`-b` / `--bundle`):** load one
+  or more remote, local, or URL bundles standalone (without `.context.bundle`)
+  or overlaid after `-f <FILE>`, with full piped `stdin` support, and browse
   package catalogs and parameters via `context --list`.
 - **Self-contained compiled `AGENTS.md` (`--compile`):** embed the resolved
   spec and every reachable package rule into a delimited `AGENTS.md` block
@@ -79,22 +80,22 @@ context -p "Review parser" 'src/*.py' src/bundle.py:395-445 > bundle.txt
 context -C /path/to/project role=review > bundle.txt
 ```
 
-Render standalone bundles or rules and inspect available package catalogs:
+Load standalone or repeatable `-b` / `--bundle` targets (with piped `stdin`) and inspect catalogs:
 
 ```bash
 context --list
-context --bundle vitalio/agents-rules:default .os=macos --plain
+context -b vitalio/agents-rules:default -b ./extra.bundle .os=macos --plain
+todo F1 -B | context -b vitalio/agents-rules:default > bundle.txt
 context --rule vitalio/agents-rules:release/single-file-build
-context --update-cache
 ```
 
-Compile a self-contained `AGENTS.md` once, then build role-filtered bundles
-offline or force the original spec:
+Compile a self-contained `AGENTS.md` once, build offline, or overlay `-b` / `--bundle` onto `-f`:
 
 ```bash
 context --compile
 context role=work > bundle.txt
-context -f .context.bundle role=work > bundle.txt
+context -f .context.bundle -b https://example.com/team.bundle role=work > bundle.txt
+context -f AGENTS.md -b ./local-overlay.bundle role=work > bundle.txt
 ```
 
 Print a token-budgeted repository file tree:
@@ -110,8 +111,8 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 
 | Command | Description |
 | :--- | :--- |
-| `context [k=v ...] [-p TEXT] [FILE ...]` | Build context bundle from the compiled `AGENTS.md` block or `.context.bundle` to `stdout` (`stdin`: `Key: Value` preamble, task ID, or prompt; sets `.piped=1` on prompt; empty piped `stdin` exits `2`) |
-| `context --bundle <pkg>[:<name>] [k=v]` | Render a bundle's rules, files, commands, and prompts from `agents/` in the regular bundle format without `.context.bundle` (reads no `stdin`; honors `-C`, `-p`, `--plain`, `-v`, `--refresh`) |
+| `context [-f FILE] [-b TARGET ...] [k=v ...] [-p TEXT] [FILE ...]` | Build context bundle from the compiled `AGENTS.md` block, `.context.bundle`, or `-b`/`--bundle` targets to `stdout` (`stdin`: `Key: Value` preamble, task ID, or prompt; sets `.piped=1` on prompt; empty piped `stdin` exits `2`) |
+| `context -b, --bundle <target> [k=v]` | Load one or more bundles (`<owner>/<repo>[@ref][:<name>]`, `./path`, or URL; repeatable; standalone without `.context.bundle` or appended after `-f FILE`; reads piped `stdin`) |
 | `context --rule <pkg>[:<name...>] [k=v]` | Render one or more rules from `agents/` (`<owner>/<repo>[@ref][:<name\|path>]`, `./path`, or URL) to `stdout` |
 | `context --list \| -l [pkg]` | List bundles, rules, and built-in variables (default: local `agents/` and `.context.bundle`) |
 | `context --update-cache` | Refresh cached git packages and URL files in `~/.cache/context-bundle` |
@@ -129,7 +130,8 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | `-p, --prompt TEXT` | Append prompt text to the Prompt section |
 | `FILE ...` | Extra files to include; accepts globs (`*`, `?`, `[`, `**`) and `path:START-END` or `path:LINE` slices (1-based, inclusive) |
 | `-C, --dir DIR` | Set working directory (default: piped `Bundle-Workdir:`/`Workdir:` or cwd) |
-| `-f, --file FILE` | Bundle source: `.context.bundle`, `AGENTS.md`, or a custom `.bundle` file (default: compiled `AGENTS.md` block, else `.context.bundle`) |
+| `-b, --bundle TARGET` | Load bundle (`<owner>/<repo>[@ref][:<name>]`, `./path`, or URL; repeatable; standalone or overlaid after `-f FILE`) |
+| `-f, --file FILE` | Bundle source: `.context.bundle`, `AGENTS.md`, or a custom `.bundle` file (default: compiled `AGENTS.md` block, else `.context.bundle`; overlays `-b`/`--bundle`) |
 | `-v, --verbose` | Include rule provenance trace comments |
 | `--plain` | Omit transport `Bundle-*` headers and JSON fragment markers |
 | `--refresh` | Re-fetch each remote package or URL at most once per run |
@@ -186,11 +188,13 @@ and `title`), and `file` and `cmd` fragments assemble in exact top-down
 declaration order:
 
 - `bundle <owner>/<repo>[@<ref>][:<name|path>] [k=v ...]`
-  (or a local path `./...`, `../...`, or URL) includes a composite bundle from
-  `agents/` (`<repo>.bundle` or `default.bundle` for `<owner>/<repo>`,
-  `<domain>.bundle`, `<domain>/<domain>.bundle`, or `<domain>/default.bundle`
-  for `:<domain>`, or an explicit package-relative path); circular references
-  fail fast.
+  (or a local path `./...`, `../...`, or `http(s)://` / `file://` URL) includes
+  a composite bundle from `agents/` (`<repo>.bundle` or `default.bundle` for
+  `<owner>/<repo>`, `<domain>.bundle`, `<domain>/<domain>.bundle`, or
+  `<domain>/default.bundle` for `:<domain>`, or an explicit package-relative
+  path); relative `rule` and `bundle` targets inside a URL bundle resolve
+  against the parent bundle's base URL directory via `urljoin` (appending `.md`
+  or `.bundle` when omitted), and circular references fail fast.
 - `rule <owner>/<repo>[@<ref>][:<name|path>...] [k=v ...]` (or a local path
   `./...`, `../...`, or URL) includes one or more atomic `.md` rule files from
   `agents/` (`<repo>.md`, `default.md`, or the sole rule in `agents/*.md` for

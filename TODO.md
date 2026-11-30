@@ -1,4 +1,4 @@
-# 🎯 [NEXT] F47: Support repeatable -b/--bundle CLI loading with stdin piping, -f overlay mode, and relative URL imports
+# 🔎 [REVIEW] F47: Support repeatable -b/--bundle CLI loading with stdin piping, -f overlay mode, and relative URL imports — *Supported repeatable -b/--bundle CLI loading in any argument position with piped stdin, -f/--file overlay mode with trust separation, and relative URL imports via urljoin.*
 
 - Bump: `MINOR`
 - Extend `-b` / `--bundle <target>` to support loading one or more bundles (package `<owner>/<repo>[@ref][:<name>]`, local path, or `http(s)://` / `file://` URL) from the CLI in any argument position, both standalone (without `.context.bundle`) and overlaid on top of an explicit `-f` / `--file <FILE>` bundle source, while reading piped `stdin`:

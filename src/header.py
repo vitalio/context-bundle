@@ -19,6 +19,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import urllib.parse
 from pathlib import Path
 
 VERSION = "__VERSION__"
@@ -41,7 +42,7 @@ HELP_MAX_LEFT = 32
 HELP_INDENT = 2
 HELP_GAP = 2
 HELP_USAGE = (
-    "{prog} [k=v ...] [-p TEXT] [FILE ...]",
+    "{prog} [-f FILE] [-b TARGET ...] [k=v ...] [-p TEXT] [FILE ...]",
     "{prog} <command|flag> [args] [opts]",
 )
 HELP_SECTIONS = (
@@ -55,9 +56,9 @@ HELP_SECTIONS = (
                 "empty piped stdin exits 2)",
             ),
             (
-                "--bundle <pkg>[:<name>] [k=v]",
-                "Render a bundle from agents/ without .context.bundle (reads no stdin; "
-                "honors -C, -p, --plain, -v, --refresh)",
+                "-b, --bundle <target> [k=v]",
+                "Load one or more bundles (<owner>/<repo>[@ref][:<name>], ./path, or URL; "
+                "repeatable; standalone or appended after -f FILE; reads piped stdin)",
             ),
             (
                 "--rule <pkg>[:<name...>] [k=v]",
@@ -104,9 +105,14 @@ HELP_SECTIONS = (
             ),
             ("-C, --dir DIR", "Set working directory (default: piped Bundle-Workdir:/Workdir: or cwd)"),
             (
+                "-b, --bundle TARGET",
+                "Load bundle (<owner>/<repo>[@ref][:<name>], ./path, or URL; repeatable; "
+                "standalone or overlaid after -f FILE)",
+            ),
+            (
                 "-f, --file FILE",
                 "Bundle source: .context.bundle, AGENTS.md, or a custom .bundle file "
-                "(default: compiled AGENTS.md block, else .context.bundle)",
+                "(default: compiled AGENTS.md block, else .context.bundle; overlays -b/--bundle)",
             ),
             ("-v, --verbose", "Include rule provenance trace comments"),
             ("--plain", "Omit transport Bundle-* headers and JSON fragment markers"),

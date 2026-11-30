@@ -24,7 +24,8 @@ class TestCLI(AgentsBundleTestCase):
         self.assertIn("Bundle Output Protocol:", rh.stdout)
         self.assertIn("-x, --exclude DIR", rh.stdout)
         self.assertIn("context [k=v ...] [FILE ...]", rh.stdout)
-        self.assertIn("--bundle <pkg>[:<name>] [k=v]", rh.stdout)
+        self.assertIn("-b, --bundle <target> [k=v]", rh.stdout)
+        self.assertIn("-b, --bundle TARGET", rh.stdout)
         self.assertIn("--rule <pkg>[:<name...>] [k=v]", rh.stdout)
         for needle in ("--compile [-f SPEC] [-C DIR]", "-f, --file FILE", "Bundle Commands:", "Maintenance Commands:", "Bundle-Mount: <path, ...>"):
             with self.subTest(needle=needle):
@@ -75,7 +76,7 @@ class TestCLI(AgentsBundleTestCase):
                 self.assertEqual(
                     sections["Usage:"]["lines"],
                     [
-                        "  context [k=v ...] [-p TEXT] [FILE ...]",
+                        "  context [-f FILE] [-b TARGET ...] [k=v ...] [-p TEXT] [FILE ...]",
                         "  context <command|flag> [args] [opts]",
                     ],
                 )
@@ -155,14 +156,36 @@ class TestCLI(AgentsBundleTestCase):
             _nonce, fragments = self._extract_fragments(r.stdout)
             self.assertEqual(fragments[0][0]["kind"], "rule")
             self.assertEqual(fragments[0][0]["chain"], ["vitalio/todo-md"])
-        with self.subTest(case="missing target"):
-            r = self._run([str(SCRIPT), "--bundle"], cwd=str(self.tmp), capture_output=True, text=True, check=False)
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("usage: context --bundle", r.stderr)
-        with self.subTest(case="flag as target rejected with usage"):
-            r = self._run([str(SCRIPT), "--bundle", "--plain"], cwd=str(self.tmp), capture_output=True, text=True, check=False)
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("usage: context --bundle", r.stderr)
+        with self.subTest(case="repeatable -b and --bundle in any argument position"):
+            local_b = self.tmp / "cli_extra.bundle"
+            local_b.write_text("prompt cli_extra_prompt={role:none}\n", encoding="utf-8")
+            (self.tmp / ".context.bundle").write_text("prompt ignored_local_spec\n", encoding="utf-8")
+            r = self._run(
+                [
+                    str(SCRIPT),
+                    "role=design",
+                    "-b",
+                    "vitalio/todo-md",
+                    "--plain",
+                    "--bundle",
+                    str(local_b),
+                ],
+                cwd=str(self.tmp),
+            )
+            self._assert_ok(r)
+            self.assertIn("Task management (`todo`)", r.stdout)
+            self.assertIn("cli_extra_prompt=design", r.stdout)
+            self.assertNotIn("ignored_local_spec", r.stdout)
+        with self.subTest(case="missing target for --bundle and -b in any position"):
+            for argv_case in (["--bundle"], ["-b"], ["role=work", "-b"]):
+                r = self._run([str(SCRIPT), *argv_case], cwd=str(self.tmp))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("usage: context --bundle", r.stderr)
+        with self.subTest(case="flag as target rejected with usage for --bundle and -b"):
+            for argv_case in (["--bundle", "--plain"], ["-b", "-v"], ["--plain", "--bundle", "-p"]):
+                r = self._run([str(SCRIPT), *argv_case], cwd=str(self.tmp))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("usage: context --bundle", r.stderr)
         with self.subTest(case="unknown bundle"):
             r = self._run(
                 [str(SCRIPT), "--bundle", "vitalio/context-bundle:nope"],

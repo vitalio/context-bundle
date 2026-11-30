@@ -35,12 +35,17 @@ rules are loaded via `.context.bundle`.
 - Unified command-tree trust gate: every `cmd`, `let x=$(...)`, and
   `file $(...)` across the root spec and any child or external bundle (including
   `context --tree`) requires a trusted `(realpath, sha256)` command-tree digest
-  in `${XDG_STATE_HOME:-~/.local/state}/context-bundle/trusted.json`; for a
-  compiled `AGENTS.md`, the trust digest covers only the delimited compiled
-  block so editing user sections preserves trust.
+  in `${XDG_STATE_HOME:-~/.local/state}/context-bundle/trusted.json` (while
+  bundles explicitly requested on the CLI via `-b` / `--bundle <target>` are
+  trusted by user invocation, both standalone and when overlaid on `-f <FILE>`);
+  for a compiled `AGENTS.md`, the trust digest covers only the delimited
+  compiled block so editing user sections preserves trust.
 - Stable root chain & repository file boundary: the root chain label is always
   `.context.bundle` (across `.context.bundle`, compiled `AGENTS.md`, and `-f`
-  sources) so rule chains and cache layers remain identical across sources.
+  sources, including `-f <FILE> -b <target>` overlays; standalone `-b` /
+  `--bundle` uses root `chain = []` so top-level fragments carry
+  `chain: ["<target>"]`) so rule chains and cache layers remain identical across
+  sources.
   Every `file` directive in `.bundle` specs is confined to `.workdir` (rejecting
   paths, globs, or symlinks outside the repository), while explicit CLI `FILE`
   arguments remain unrestricted and overlapping file spans merge at first
