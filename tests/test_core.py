@@ -24,6 +24,14 @@ class TestCoreHelpers(unittest.TestCase):
                 with mock.patch.object(sys, "argv", [argv0]):
                     self.assertEqual(self.core.prog_name(), expected)
 
+    def test_embedded_rule_text_substitutes_prog_name(self):
+        with mock.patch.object(sys, "argv", ["/usr/local/bin/ctx"]):
+            text = self.core.embedded_rule_text()
+        self.assertIn("{cmd:ctx} --tree [DIR]", text)
+        self.assertIn("{cmd:ctx} --list [pkg]", text)
+        self.assertNotIn("{cmd:context}", text)
+        self.assertNotIn("Bundle assembly:", text)
+
     def test_cache_dir_path_precedence(self):
         with tempfile.TemporaryDirectory() as d:
             with mock.patch.dict(os.environ, {"CONTEXT_BUNDLE_CACHE_DIR": d}):

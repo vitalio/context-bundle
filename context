@@ -21,14 +21,14 @@ import textwrap
 import time
 from pathlib import Path
 
-VERSION = "0.28.0"
+VERSION = "0.28.1"
 REPO_MARKER = "context-bundle-repo: vitalio/context-bundle"
 DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/vitalio/context-bundle/main/context"
 SPEC_FILE_NAME = ".context.bundle"
 AGENTS_MD_NAME = "AGENTS.md"
 COMPILED_FORMAT_VERSION = "1"
 PRODUCER_NAME = "vitalio/context-bundle"
-EMBEDDED_RULE_CONTEXT = '# Description: Context bundler file tree, bundle assembly, and catalog inspection\n- Context bundler & rules engine (`{cmd:context}`):\n  - Repository file tree: `{cmd:context} --tree [DIR] [-x DIR] [--max-lines N] [--max-tokens N]`\n    (use instead of `find`/`ls` for directory structure; pins `AGENTS.md`).\n  - Bundle assembly:\n    `[<upstream_cmd> | ]{cmd:context} [key=val ...] [-p "<prompt>"] [file ...]`\n    (extra `file` arguments accept globs and `path:start-end` slices).\n  - Bundle authoring & catalog inspection: run `{cmd:context} --list [pkg]` to\n    inspect available bundles, rules, and `let` parameters under `agents/`, and\n    `{cmd:context} -h` for the `.bundle` directive reference.\n'
+EMBEDDED_RULE_CONTEXT = '# Description: Context bundler repository file tree and rule catalog inspection\n- Context bundler & rules engine (`{cmd:context}`):\n  - Repository file tree:\n    `{cmd:context} --tree [DIR] [-x DIR] [--max-lines N] [--max-tokens N]`\n    (use instead of `find`/`ls` for directory structure; pins `AGENTS.md`).\n  - Bundle authoring & catalog inspection: run `{cmd:context} --list [pkg]` to\n    inspect available bundles, rules, `.var` builtins, and `let` parameters\n    under `agents/`, and `{cmd:context} -h` for the `.bundle` directive\n    reference.\n'
 EMBEDDED_RULE_NAME = "context"
 EMBEDDED_RULE_ID = "vitalio/context-bundle:context"
 PROTOCOL_VERSION = "1"
@@ -270,11 +270,13 @@ def usage_text() -> str:
 
 def embedded_rule_text() -> str:
     if EMBEDDED_RULE_CONTEXT:
-        return EMBEDDED_RULE_CONTEXT
-    src_rule = Path(__file__).resolve().parent.parent / "agents" / "context.md"
-    if not src_rule.is_file():
-        raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
-    return src_rule.read_text(encoding="utf-8")
+        raw = EMBEDDED_RULE_CONTEXT
+    else:
+        src_rule = Path(__file__).resolve().parent.parent / "agents" / "context.md"
+        if not src_rule.is_file():
+            raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
+        raw = src_rule.read_text(encoding="utf-8")
+    return raw.replace("{cmd:context}", f"{{cmd:{prog_name()}}}")
 
 
 def approx_tokens(text: str) -> int:

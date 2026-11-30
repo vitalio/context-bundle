@@ -107,11 +107,9 @@ class TestBundle(AgentsBundleTestCase):
         r_none = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
         self._assert_ok(r_none)
         self.assertIn("Context bundler & rules engine", r_none.stdout)
-        self.assertIn("Bundle assembly:", r_none.stdout)
-        self.assertIn(
-            '[<upstream_cmd> | ]context [key=val ...] [-p "<prompt>"] [file ...]',
-            r_none.stdout,
-        )
+        self.assertIn("context --tree [DIR]", r_none.stdout)
+        self.assertIn("context --list [pkg]", r_none.stdout)
+        self.assertNotIn("Bundle assembly:", r_none.stdout)
         self.assertNotIn("Session assembly", r_none.stdout)
         self.assertIn("Task management (`todo`)", r_none.stdout)
         self.assertNotIn("all_tasks", r_none.stdout)

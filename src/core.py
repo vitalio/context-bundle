@@ -109,8 +109,10 @@ def usage_text() -> str:
 
 def embedded_rule_text() -> str:
     if EMBEDDED_RULE_CONTEXT:
-        return EMBEDDED_RULE_CONTEXT
-    src_rule = Path(__file__).resolve().parent.parent / "agents" / "context.md"
-    if not src_rule.is_file():
-        raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
-    return src_rule.read_text(encoding="utf-8")
+        raw = EMBEDDED_RULE_CONTEXT
+    else:
+        src_rule = Path(__file__).resolve().parent.parent / "agents" / "context.md"
+        if not src_rule.is_file():
+            raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
+        raw = src_rule.read_text(encoding="utf-8")
+    return raw.replace("{cmd:context}", f"{{cmd:{prog_name()}}}")

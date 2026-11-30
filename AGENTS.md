@@ -33,8 +33,10 @@ rules are loaded via `.context.bundle`.
 - `src/compile.py` — `context --compile`: reachability walk over every `if`
   branch and atomic `AGENTS.md` block replacement.
 - `src/cli.py` — argument routing, `--update`, and `--uninstall`.
-- `agents/context.md` — embedded rule (`vitalio/context-bundle:context`);
-  `build.py` inlines it as `EMBEDDED_RULE_CONTEXT`. Keep it about 10 lines.
+- `agents/context.md` — embedded rule (`vitalio/context-bundle:context`)
+  inlined by `build.py` as `EMBEDDED_RULE_CONTEXT` (~8 lines); strictly scoped
+  to in-session agent commands (`{cmd:context} --tree`, `--list`, `-h`) without
+  host pre-launch bundle assembly pipelines, `--trust`, or `--compile` flags.
 - `tests/` — offline suite mirroring `src/` (`tests/test_<module>.py`) with
   shared fixtures in `tests/helpers.py`.
 
