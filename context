@@ -22,7 +22,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-VERSION = "0.29.0"
+VERSION = "0.30.0"
 REPO_MARKER = "context-bundle-repo: vitalio/context-bundle"
 DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/vitalio/context-bundle/main/context"
 SPEC_FILE_NAME = ".context.bundle"

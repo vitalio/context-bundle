@@ -1,3 +1,8 @@
+# ✅ [DONE] F48: Resolve claimed upstream rules in collect_directive_items before _resolve_package_dir fallback — *2026-11-30, Verified direct resolution of claimed upstream rules from upstream_rules in collect_directive_items() before _resolve_package_dir() fallback, with unit test coverage in tests/test_upstream.py and tests/test_bundle.py*
+
+- When `rule <target>` matches an upstream rule fragment already present in `upstream_rules` (such as `rule vitalio/todo-md` or `rule vitalio/todo-md:todo` when piped from `todo -B`), resolve and render the rule directly from `upstream_rules` in `src/rules_engine.py` (`collect_directive_items()`) without calling `_resolve_package_dir()` or reading the package cache on disk; preserve the existing `_resolve_package_dir()` package cache fallback when `context` runs without `todo -B` on `stdin`.
+- Add unit test coverage in `tests/test_upstream.py` / `tests/test_bundle.py` verifying that piped upstream rules matched by `rule <pkg>` or `rule <pkg>:<rule>` render local bundle variables and populate Layer 1 without requiring or cloning the package directory on disk.
+
 # ✅ [DONE] F47: Support repeatable -b/--bundle CLI loading with stdin piping, -f overlay mode, and relative URL imports — *2026-11-30, Verified repeatable -b/--bundle CLI loading in any position, piped stdin support, -f overlay mode with trust separation, and relative URL imports via urljoin.*
 
 - Bump: `MINOR`
