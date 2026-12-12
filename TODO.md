@@ -1,3 +1,24 @@
+# 🎯 [NEXT] B4: Align --rule CLI flag/target parsing and --plain behavior with context -h
+
+- Problem:
+  1. `--plain` is rejected when combined with `--rule`:
+     - `context --plain --rule <pkg>:<name>` fails with `context: unknown option: --rule`.
+     - `context --rule <pkg>:<name> --plain` fails with `context: excludes are not supported: '--plain'`.
+     - Currently only `CONTEXT_BUNDLE_PLAIN=1 context --rule <pkg>:<name>` omits transport headers in `--rule` mode, even though `context -h` documents `--plain` as a general option alongside `CONTEXT_BUNDLE_PLAIN=1`.
+  2. `context -h` documents `--rule <pkg>[:<name...>] [k=v]`, suggesting multiple rule names in one invocation, whereas `--rule` resolves each positional argument as an independent target:
+     - Passing a second space-separated rule name (`context --rule vitalio/agents-rules:core/architecture core/testing`) treats `core/testing` as a standalone `<owner>/<repo>` package and attempts to clone `https://github.com/core/testing`.
+     - Passing comma-separated names (`vitalio/agents-rules:core/architecture,core/testing`) looks up a single rule literally named `core/architecture,core/testing`.
+- Affected files & symbols:
+  - `src/cli.py` (`main`)
+  - `src/rules_engine.py` (`_parse_rule_directive_tokens`, `_parse_target_spec`, `collect_directive_items`)
+  - `src/bundle.py`, `src/compile.py` (callers of `_parse_rule_directive_tokens`)
+  - `README.md`, `tests/test_cli.py`, `tests/test_rules_engine.py`
+- Acceptance criteria:
+  - `main()` in `src/cli.py` recognizes `--rule` regardless of flag order and accepts `--plain`, `-v`/`--verbose`, `--refresh`, and `-C`/`--dir DIR` before or after `--rule` (passing `work_dir` to `collect_directive_items()`), while rejecting bundle-only flags (`-b`/`--bundle`, `-f`/`--file`, `-p`/`--prompt`), unknown `--*` options, and `-<name>` excludes cleanly.
+  - `_parse_rule_directive_tokens()` expands comma-separated items after `<pkg>:` (`<pkg>:<name1>,<name2>,...` for non-URL targets, failing fast on empty items) and inherits the active `<pkg>` prefix across subsequent bare rule tokens that omit `:`, are not URLs or local paths (`./`, `../`, `/`, `~/`), and are not `<owner>/<repo>` package shorthands, while preserving explicit multi-package targets (`pkg1:a pkg2:b`, `pkg1:a owner/repo2`) across both CLI `--rule` and `.bundle` `rule` directives.
+  - Unit tests in `tests/test_cli.py` and `tests/test_rules_engine.py` verify `--plain` / `-v` / `--refresh` / `-C` flag ordering with `--rule`, comma-separated and space-separated multi-rule resolution, multi-package targets, and `.bundle` `rule` parity; `python3 build.py && python3 build.py --check` and `python3 -m unittest discover -s tests` pass.
+- Dependencies: None
+
 # 🎯 [NEXT] F49: Add root-only header directive (with workdir/mount sugar), Bundle-* export prohibition, and trust gating
 
 - Bump: `MINOR`
