@@ -1,3 +1,11 @@
+# 🎯 [NEXT] F50: Display live TTY progress indicator while executing cmd directives during bundle assembly
+
+- Bump: `PATCH`
+- When assembling a bundle that executes `cmd` directives (`_run_cmd()` in `src/bundle.py`), display a concise dimmed progress line on the controlling terminal (`/dev/tty` when available and interactive, or `stderr` when `sys.stderr.isatty()`) before running each command and clear or complete it when finished:
+  - Avoid silent multi-second hangs in pipelines such as `todo -B | context ticket=725801 | run` where `stdout` is piped into `run` and a `cmd` directive performs network/API requests.
+  - Ensure progress messages never pollute `stdout` bundle output or break non-TTY test captures (`NO_COLOR` / non-interactive pipes without `/dev/tty`).
+- Add unit tests in `tests/test_bundle.py` verifying that `cmd` execution output remains clean and TTY progress helper handles missing `/dev/tty` gracefully.
+
 # 🎯 [NEXT] B4: Align --rule CLI flag/target parsing and --plain behavior with context -h
 
 - Problem:
@@ -19,12 +27,12 @@
   - Unit tests in `tests/test_cli.py` and `tests/test_rules_engine.py` verify `--plain` / `-v` / `--refresh` / `-C` flag ordering with `--rule`, comma-separated and space-separated multi-rule resolution, multi-package targets, and `.bundle` `rule` parity; `python3 build.py && python3 build.py --check` and `python3 -m unittest discover -s tests` pass.
 - Dependencies: None
 
-# 🎯 [NEXT] F49: Add root-only header directive (with workdir/mount sugar), Bundle-* export prohibition, and trust gating
+# 🎯 [NEXT] F49: Add root-only header directive (Bundle-Pre-Run, Bundle-Post-Run, workdir/mount sugar), Bundle-* export prohibition, and trust gating
 
 - Bump: `MINOR`
 - Add the root-only `header <Key>[:] <Value>` directive, 3-tier protocol header taxonomy (`Transport`, `Root System Bundle-*`, `Context`), and `Bundle-*` export prohibition across `src/bundle.py`, `src/header.py`, `docs/protocol.md`, `README.md`, and `AGENTS.md`:
   - **Syntax & case-insensitive `Title-Kebab-Case` normalization**:
-    - Accept both `header Bundle-Filter: sed '/SECRET/d'` and `header bundle-filter sed '/SECRET/d'` (optional trailing `:` after `<Key>`), normalizing `<Key>` via `_normalize_header_name()` so `bundle-filter` and `Bundle-Filter` resolve to `Bundle-Filter`.
+    - Accept both `header Bundle-Pre-Run: source /usr/local/bin/jtools_functions.sh && sb 1` / `header Bundle-Post-Run: sed '/SECRET/d'` and `header bundle-pre-run ...` / `header bundle-post-run ...` (optional trailing `:` after `<Key>`), normalizing `<Key>` via `_normalize_header_name()` so `bundle-pre-run` and `bundle-post-run` resolve to `Bundle-Pre-Run` and `Bundle-Post-Run`.
     - Interpolate `{{var:default}}` template placeholders in `<Value>` using current bundle variables (`bvars`).
   - **Three-tier header enforcement & duplicate-override warnings**:
     - **Root-only boundary**: allow `header` strictly in the root `.context.bundle` (and the root spec section of a compiled `AGENTS.md` block where `not in_child_bundle and not is_external`). When `header` is encountered in a child or external `.bundle`, ignore it and emit a warning on `stderr` (`warning: ignored 'header ...' in local/external bundle ... (only allowed in root .context.bundle)`).
@@ -35,5 +43,5 @@
     - Route `header bundle-workdir <path>` through the `Bundle-Workdir` handler in Pass 1 and Pass 2 (resolving `<path>` relative to `.dir` with `~` expansion, verifying the directory exists, updating `.workdir`, and recomputing `.vcs`), keeping `workdir <path>` as syntactic sugar.
     - Route `header bundle-mount <path...>` through the `Bundle-Mount` handler (parsing space-separated paths via `shlex.split`, resolving relative to `.dir` with `~` expansion, verifying each path exists on disk, deduplicating, and emitting `Bundle-Mount: <abs_1>, <abs_2>, ...`), keeping repeatable `mount <path...>` as syntactic sugar.
     - Require `context --trust` for `header` directives in `.context.bundle` / compiled `AGENTS.md`: include `header` directives in `_static_inspect_root_trust_ast()`, `_collect_spec_trust_tree()`, and the command-tree trust digest in `src/bundle.py` alongside `cmd`.
-    - Emit custom root headers (such as `Bundle-Filter: ...`) in the protocol preamble and allow root non-`Bundle-*` `header` definitions to override `export` headers of the same normalized name.
-- Add unit tests in `tests/test_bundle.py` and `tests/test_cli.py` covering `header Key: Value` and `header key value` normalization, `Bundle-Workdir`/`Bundle-Mount` handler dispatch, duplicate `header` warnings, child/external bundle and transport-header ignore warnings, `export bundle_*` rejection, `--trust` enforcement, and `--compile` round-trips.
+    - Emit custom root headers (such as `Bundle-Pre-Run: ...` and `Bundle-Post-Run: ...`) in the protocol preamble and allow root non-`Bundle-*` `header` definitions to override `export` headers of the same normalized name.
+- Add unit tests in `tests/test_bundle.py` and `tests/test_cli.py` covering `header Key: Value` and `header key value` normalization (`Bundle-Pre-Run`, `Bundle-Post-Run`), `Bundle-Workdir`/`Bundle-Mount` handler dispatch, duplicate `header` warnings, child/external bundle and transport-header ignore warnings, `export bundle_*` rejection, `--trust` enforcement, and `--compile` round-trips.
