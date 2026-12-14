@@ -970,6 +970,81 @@ class TestRulesEngine(AgentsBundleTestCase):
         self.assertNotIn("description: ", r_bundle.stdout)
 
 
+    def test_upgraded_if_condition_syntax_unary_pipe_and_or_precedence_and_invariance(self):
+        mod = self._load_bundle_module()
+        vmap = {
+            ".os": "linux",
+            ".vcs": "git",
+            ".piped": "",
+            ".workdir": "/repo/main",
+            "todo_md.status": "NEXT",
+            "todo_md.dir": "/repo/other",
+            "role": "",
+            "fallback_status": "NEXT",
+        }
+
+        # Unary <key> and !<key>
+        self.assertTrue(mod.eval_if_condition("todo_md.status", vmap))
+        self.assertFalse(mod.eval_if_condition("!todo_md.status", vmap))
+        self.assertTrue(mod.eval_if_condition("!role", vmap))
+        self.assertFalse(mod.eval_if_condition("role", vmap))
+        self.assertTrue(mod.eval_if_condition("!.piped", vmap))
+        self.assertFalse(mod.eval_if_condition(".piped", vmap))
+
+        # Pipe '|' value alternatives and template interpolation per option
+        self.assertTrue(mod.eval_if_condition("todo_md.status=WIP|NEXT", vmap))
+        self.assertFalse(mod.eval_if_condition("todo_md.status=HOLD|DONE", vmap))
+        self.assertTrue(mod.eval_if_condition("todo_md.status!=HOLD|DONE", vmap))
+        self.assertFalse(mod.eval_if_condition("todo_md.status!=WIP|NEXT", vmap))
+        self.assertTrue(mod.eval_if_condition("todo_md.status=HOLD|{{fallback_status:WIP}}", vmap))
+        self.assertTrue(mod.eval_if_condition("todo_md.dir!=|{{.workdir}}", vmap))
+
+        # Boolean 'and' / 'or' precedence ('and' binds tighter than 'or')
+        # False and False or True -> True
+        self.assertTrue(
+            mod.eval_if_condition("role=work and .piped or todo_md.status=WIP|NEXT", vmap)
+        )
+        # True or False and False -> True
+        self.assertTrue(
+            mod.eval_if_condition("todo_md.status=WIP|NEXT or role=work and .piped", vmap)
+        )
+        # False and True or False and True -> False
+        self.assertFalse(
+            mod.eval_if_condition("role and todo_md.status=NEXT or .piped and .os=linux", vmap)
+        )
+        # Complex conjunctions
+        self.assertTrue(
+            mod.eval_if_condition("todo_md.dir and todo_md.dir!={{.workdir}} and !.piped", vmap)
+        )
+
+        # Transitional compatibility: comma-separated values, trailing =/!=, implicit space AND
+        self.assertTrue(mod.eval_if_condition("todo_md.status=WIP,NEXT role=", vmap))
+        self.assertTrue(mod.eval_if_condition("todo_md.dir!= todo_md.dir!={{.workdir}}", vmap))
+
+        # _cond_is_invariant with unary, pipe, and/or tokens
+        dyn = {"role", "task", ".piped", "piped", "todo_md.status"}
+        self.assertTrue(mod._cond_is_invariant(".os=linux|macos and .vcs=git|cvs", dyn))
+        self.assertTrue(mod._cond_is_invariant(".vcs and !.os", dyn))
+        self.assertFalse(mod._cond_is_invariant("!.piped", dyn))
+        self.assertFalse(mod._cond_is_invariant(".os=linux or role=work", dyn))
+        self.assertFalse(mod._cond_is_invariant(".os={{role:linux}}", dyn))
+
+        # Syntax error checks for malformed boolean operators and variable names
+        for bad_cond, expected_msg in (
+            ("and role=work", "unexpected boolean operator 'and'"),
+            ("or role=work", "unexpected boolean operator 'or'"),
+            ("role=work and", "trailing boolean operator 'and'"),
+            ("role=work or", "trailing boolean operator 'or'"),
+            ("role=work and or .os=linux", "unexpected boolean operator 'or'"),
+            ("!123bad", "invalid variable name '123bad'"),
+            ("123bad", "invalid variable name '123bad'"),
+        ):
+            with self.subTest(bad_cond=bad_cond):
+                with self.assertRaises(SystemExit) as cm:
+                    mod.eval_if_condition(bad_cond, vmap)
+                self.assertIn(expected_msg, str(cm.exception))
+
+
 class TestPackageOverlay(AgentsBundleTestCase):
     def test_package_slug_variants(self):
         mod = self._load_bundle_module()

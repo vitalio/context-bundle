@@ -13,9 +13,10 @@ composes cleanly in Unix pipelines.
 - **Declarative `.bundle` directive language:** compose remote or local
   `bundle` and `rule` specs, include `file` globs and `path:START-END` slices,
   capture `cmd` outputs, append `prompt` text, manage `let` and `export`
-  variables, configure root `workdir` and `mount` topology, branch with
-  `if`/`else if`/`else` and `.var` engine builtins, and verify shell execution
-  via unified `trusted.json` command-tree hashing.
+  variables, configure root `header`, `workdir`, and `mount` directives, branch
+  with `if`/`elif`/`else` (`|`, `and`/`or`, unary `<key>`/`!<key>`) and `.var`
+  engine builtins, and verify shell and root header execution via unified
+  `trusted.json` command-tree hashing.
 - **Composable Unix pipeline protocol:** emit structured `Bundle-*` and
   exported `Key: Value` headers with 4-kind JSON fragment markers (`rule`,
   `file`, `cmd`, `prompt`), chain upstream tools such as `todo` and downstream
@@ -180,12 +181,12 @@ if mode=summary
 ```
 
 `.context.bundle` and package `.bundle` files share
-the same declarative directive language (plus root-only `workdir` and `mount`
-workspace directives); blank lines and `#` comments are ignored, root
-`workdir` and exported session variables resolve in a pre-pass (so `core`
-placed before a trailing `adapters/todo-md` bundle still sees `role`, `task`,
-and `title`), and `file` and `cmd` fragments assemble in exact top-down
-declaration order:
+the same declarative directive language (plus root-only `header`, `workdir`,
+and `mount` directives); blank lines and `#` comments are ignored, root
+`workdir` / `header bundle-workdir` and exported session variables resolve in a
+pre-pass (so `core` placed before a trailing `adapters/todo-md` bundle still
+sees `role`, `task`, and `title`), and `file` and `cmd` fragments assemble in
+exact top-down declaration order:
 
 - `bundle <owner>/<repo>[@<ref>][:<name|path>] [k=v ...]`
   (or a local path `./...`, `../...`, or `http(s)://` / `file://` URL) includes
@@ -231,41 +232,66 @@ declaration order:
   parent bundle, or an earlier sibling `export`), so any local `let <k>=<v>`
   where `<k> not in inherited_vars` can be rebound top-to-bottom within the
   same bundle (for example `let cmd=todo` followed by
-  `if todo_md.dir!= todo_md.dir!={{.workdir}}` -> `let cmd=todo -C {{todo_md.dir}}`)
-  while preserving caller override precedence. Local variables are passed down
-  to child `rule` and `bundle` invocations and never leak upward to
-  parent/sibling bundles or output preamble headers.
+  `if todo_md.dir and todo_md.dir!={{.workdir}}` ->
+  `let cmd=todo -C {{todo_md.dir}}`) while preserving caller override
+  precedence. Local variables are passed down to child `rule` and `bundle`
+  invocations and never leak upward to parent/sibling bundles or output
+  preamble headers.
 - `export <name...>` promotes variables to session scope in a pre-pass before
   content collection (precedence: CLI `key=val` / `CONTEXT_BUNDLE_VARS` > root
   `.context.bundle` `let` and inline `bundle ... key=val` > child bundle
   `export` in top-down first-non-empty-writer order > child bundle-local `let`
   defaults) and emits them as capitalized `Key: Value` output preamble headers
-  when non-empty.
-- `workdir <path>` (root `.context.bundle` only, at most once) is evaluated
-  during Pass 1 (pre-pass): it resolves `<path>` relative to `.dir`
-  (`spec_dir`) with `~` expansion, verifies that it exists and is a directory,
-  switches `.workdir` (`wdir`) to that resolved path, and recomputes `.vcs`.
-  All `cmd` directives (including `cmd context --tree`), `file` directives, and
-  extra CLI `FILE` arguments resolve against `.workdir`, while local `./`
-  bundle references and `mount` paths resolve relative to `.dir` (`spec_dir`).
+  when non-empty. Exporting any reserved `Bundle-*` key (`bundle_*` /
+  `bundle-*`) is rejected with a non-zero exit status; use root `header`
+  instead.
+- `header <Key>[:] <Value>` (root `.context.bundle` only; requires
+  `context --trust`) sets a root system header (such as
+  `header Bundle-Pre-Run: source /usr/local/bin/jtools_functions.sh && sb 1`,
+  `header Bundle-Post-Run: sed '/SECRET/d'`, `header bundle-workdir <path>`, or
+  `header bundle-mount <path...>`) or a context header (`header Role: work`,
+  overriding any `export` of the same normalized key). `<Key>` is normalized
+  case-insensitively to `Title-Kebab-Case` with an optional trailing `:`, and
+  `{{var:default}}` placeholders in `<Value>` are interpolated from current
+  bundle variables. In child or external bundles, `header` is ignored with a
+  `stderr` warning; attempts to set reserved transport headers
+  (`Bundle-Protocol`, `Bundle-Boundary`, `Bundle-Name`, `Bundle-Command`) are
+  ignored with a `stderr` warning; and duplicate definitions for the same
+  normalized header key keep the last value and emit a `stderr` warning.
+- `workdir <path>` (root `.context.bundle` only, at most once; syntactic sugar
+  for `header bundle-workdir <path>`) is evaluated during Pass 1 (pre-pass): it
+  resolves `<path>` relative to `.dir` (`spec_dir`) with `~` expansion,
+  verifies that it exists and is a directory, switches `.workdir` (`wdir`) to
+  that resolved path, and recomputes `.vcs`. All `cmd` directives (including
+  `cmd context --tree`), `file` directives, and extra CLI `FILE` arguments
+  resolve against `.workdir`, while local `./` bundle references and `mount`
+  paths resolve relative to `.dir` (`spec_dir`).
 - `mount <path...>` (root `.context.bundle` only, repeatable, accepting
-  space-separated paths per line) resolves each path relative to `.dir`
+  space-separated paths per line; syntactic sugar for
+  `header bundle-mount <path...>`) resolves each path relative to `.dir`
   (`spec_dir`) with `~` expansion, verifies that each target file or directory
   exists on disk, deduplicates resolved absolute paths in declaration order,
   and emits `Bundle-Mount: <abs_path_1>, <abs_path_2>, ...` in the output
   preamble.
 - `if <cond>`, `else if <cond>` (synonym `elif <cond>`), `else` guard 4-space
-  Python-style indented blocks without trailing colons or `endif`. `{{var}}`
-  and `{{var:default}}` placeholders in condition tokens and rule bodies are
-  interpolated before
-  comparing `key=val` or `key!=val` (`{{var}}` defaults to `""`). Variable
-  names in `if`, `let`, `export`, and `{{name}}` / `{{name:default}}`
-  support dot-separated producer namespaces (`<owner>.<repo>.<key>` and
-  `<repo>.<key>`) as well as read-only leading-dot engine builtins (`.os`,
-  `.vcs`, `.piped`, `.workdir`, `.dir`, with legacy `os`, `vcs`, `piped`
-  fallback; `let .<name>=...` and `export .<name>` in `.bundle` files are
-  rejected, while CLI overrides such as `context .vcs=cvs` are allowed for
-  testing).
+  Python-style indented blocks without trailing colons or `endif`. Condition
+  expressions support:
+  - **Unary non-empty / empty predicates:** `if <key>` (true when `<key>` is
+    non-empty) and `if !<key>` (true when `<key>` is empty or unset).
+  - **Pipe `|` value alternatives:** `<key>=<v1>|<v2>` (`in`) and
+    `<key>!=<v1>|<v2>` (`not in`), interpolating `{{var}}` and `{{var:default}}`
+    placeholders per option (`{{var}}` defaults to `""`).
+  - **Boolean `and` / `or` operators:** standard precedence where `and` binds
+    tighter than `or` (for example
+    `if todo_md.status=WIP|NEXT and !role or mode=force`).
+  - **Leading-dot engine builtins (`.var`):** read-only `.os` (`linux` or
+    `macos`), `.vcs` (`git`, `cvs`, or `""`), `.piped` (`"1"` when `stdin`
+    carries prompt text, else `""`), `.workdir` (canonical target `Workdir`),
+    and `.dir` (canonical root `.context.bundle` directory), alongside
+    dot-separated producer namespaces (`<owner>.<repo>.<key>` and
+    `<repo>.<key>`). `let .<name>=...` and `export .<name>` in `.bundle` files
+    are rejected, while CLI overrides such as `context .vcs=cvs` are allowed
+    for testing.
 
 ## Compiled `AGENTS.md` (`--compile`)
 
@@ -295,7 +321,7 @@ once and writes a self-contained block into `DIR/AGENTS.md`:
   `--compile` carries trust over only from a trusted source; otherwise run
   `context --trust` after reviewing the block.
 
-Design rationale: `docs/adr/0001-compiled-agents-md.md`.
+Design rationale: [docs/adr/0001-compiled-agents-md.md](docs/adr/0001-compiled-agents-md.md).
 
 ## Bundle Output Protocol & Piped Input
 
@@ -304,15 +330,18 @@ the assembled body sections (`===== Rules =====`,
 `===== $ cat <file> =====` / `===== $ <cmd> =====` in declaration order, and
 `===== Prompt =====`):
 
-- **Transport and exported headers:** By default, the header block starts with
-  `Bundle-Command`, `Bundle-Name: vitalio/context-bundle`,
-  `Bundle-Boundary: <nonce>` (a per-run hex token), `Bundle-Protocol: 1`,
-  `Bundle-Workdir: <path>`, and (when root `mount` directives are present)
-  `Bundle-Mount: <abs_path_1>, <abs_path_2>, ...`, followed by any non-empty
-  variables explicitly promoted via `export <key...>` and `Workdir: <path>`
-  (retained for backward compatibility with raw consumers). Unexported
-  variables stay internal to bundle execution and never appear in the output
-  preamble. Full protocol specification: `docs/protocol.md`.
+- **Three-tier preamble headers:** By default, the header block emits:
+  1. **Transport headers:** `Bundle-Command`, `Bundle-Name: vitalio/context-bundle`,
+     `Bundle-Boundary: <nonce>` (a per-run hex token), and `Bundle-Protocol: 1`.
+  2. **Root System `Bundle-*` headers:** `Bundle-Workdir: <path>`, optional
+     `Bundle-Mount: <abs_path_1>, <abs_path_2>, ...` (from root `mount` or
+     `header bundle-mount`), and optional root `Bundle-Pre-Run` /
+     `Bundle-Post-Run` (from root `header`).
+  3. **Context headers:** non-empty variables explicitly promoted via
+     `export <key...>` (or overridden via root `header <Key>: <Value>`) and
+     `Workdir: <path>`. Unexported variables stay internal to bundle execution
+     and never appear in the output preamble.
+  Full wire protocol specification: [docs/protocol.md](docs/protocol.md).
 - **Canonical 4-kind JSON fragment markers:** Each emitted rule, file section,
   command section, and prompt block is wrapped in single-line HTML comment
   markers keyed by the run nonce:
@@ -335,8 +364,9 @@ the assembled body sections (`===== Rules =====`,
   `stdin` is piped, leading `Key: Value` preamble headers (terminated by a
   blank line or EOF) are parsed automatically: `Bundle-Workdir:` (with fallback
   to legacy `Workdir:` on `stdin`) selects the initial working directory unless
-  overridden by `-C`/`--dir` or a root `workdir` directive, any incoming
-  `Bundle-Mount:` on `stdin` is ignored, and when
+  overridden by `-C`/`--dir` or a root `workdir` / `header bundle-workdir`
+  directive, any incoming `Bundle-Mount:`, `Bundle-Pre-Run:`, `Bundle-Post-Run:`,
+  or other non-transport `Bundle-*` header on `stdin` is ignored, and when
   `Bundle-Name: <owner>/<repo>` (or `<producer>`) is present, `/` is normalized
   to `.` and `-` to `_` so every non-`Bundle-*` header (including `Dir` or
   `Workdir`) populates both `<owner>.<repo>.<key_lower>` (for example

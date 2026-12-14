@@ -83,6 +83,7 @@ def default_spec_template(prog: str | None = None) -> str:
         "#   prompt <text>",
         "#   let <name>=<value>  (or let <name>=$(<shell command>); bundle-scoped)",
         "#   export <name...>  (promote to session scope and output preamble)",
+        "#   header <Key>[:] <Value>  (root-only system or context header)",
         "#   workdir <path>  (root-only target working directory)",
         "#   mount <path...>  (root-only mounted paths for Bundle-Mount)",
         "#   if <cond> / else if <cond> / else  (4-space indented blocks)",
@@ -119,6 +120,37 @@ def _normalize_header_name(raw_key: str) -> str:
     return ".".join(segments)
 
 
+_RESERVED_TRANSPORT_HEADERS = frozenset(
+    {
+        "Bundle-Protocol",
+        "Bundle-Boundary",
+        "Bundle-Name",
+        "Bundle-Command",
+    }
+)
+_HEADER_KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]*")
+
+
+def _parse_header_directive(raw_line: str, bundle_label: str, prog: str) -> tuple[str, str]:
+    rest = raw_line[len("header") :].strip()
+    if not rest:
+        raise SystemExit(
+            f"{prog}: invalid header directive in {bundle_label}: {raw_line!r} "
+            f"(expected 'header <Key>[:] <Value>')"
+        )
+    parts = rest.split(None, 1)
+    raw_key = parts[0]
+    if raw_key.endswith(":"):
+        raw_key = raw_key[:-1]
+    val = parts[1].strip() if len(parts) > 1 else ""
+    if not raw_key or not _HEADER_KEY_RE.fullmatch(raw_key) or not val:
+        raise SystemExit(
+            f"{prog}: invalid header directive in {bundle_label}: {raw_line!r} "
+            f"(expected 'header <Key>[:] <Value>')"
+        )
+    return _normalize_header_name(raw_key), val
+
+
 def _parse_export_keys(raw_args: str, source_label: str, prog: str) -> list[str]:
     tokens = [tok for tok in re.split(r"[\s,]+", raw_args.strip()) if tok]
     keys: list[str] = []
@@ -130,6 +162,12 @@ def _parse_export_keys(raw_args: str, source_label: str, prog: str) -> list[str]
             )
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", tok):
             raise SystemExit(f"{prog}: invalid variable name {tok!r} in {source_label}")
+        hdr_norm = _normalize_header_name(tok)
+        if hdr_norm.startswith("Bundle-"):
+            raise SystemExit(
+                f"{prog}: cannot export reserved 'Bundle-*' system header {tok!r} in {source_label}; "
+                f"use 'header' in root {SPEC_FILE_NAME}"
+            )
         norm = tok.lower().replace("-", "_")
         if norm and norm not in keys:
             keys.append(norm)
@@ -193,6 +231,10 @@ def _extract_directive_shell_template(raw_line: str) -> str | None:
             cmd_str = inc_expr[2:-1].strip()
             if cmd_str:
                 return f"file $({cmd_str})"
+    elif stripped == "header" or stripped.startswith("header "):
+        rest = stripped[len("header") :].strip()
+        if rest:
+            return f"header {rest}"
     return None
 
 
@@ -232,6 +274,8 @@ def _collect_spec_trust_tree(
                 continue
             directive_tmpl = _extract_directive_shell_template(stripped)
             if directive_tmpl is not None:
+                if directive_tmpl.startswith("header ") and (in_child or is_external):
+                    continue
                 if is_external:
                     qualified_tmpl = f"{bundle_label}\0{directive_tmpl}"
                     if qualified_tmpl not in seen_external_templates:
@@ -741,6 +785,12 @@ def _static_inspect_root_trust_ast(
                         _ensure_root_spec_trusted(
                             spec_file, trust_state, f"command substitution '$({cmd_str})'{origin_suffix}", prog
                         )
+            elif (line == "header" or line.startswith("header ")) and not in_child_bundle and not is_external:
+                rest = line[len("header") :].strip()
+                if rest:
+                    _ensure_root_spec_trusted(
+                        spec_file, trust_state, f"'header {rest}'{origin_suffix}", prog
+                    )
 
     walk(nodes)
 
@@ -847,6 +897,73 @@ def _parse_spec_pass(
     local_exports: list[str] = []
     local_lets: dict[str, str] = {}
     seen_workdir_in_pass = False
+    seen_workdir_via_directive = False
+    seen_header_keys: set[str] = set()
+    seen_mount_directive = False
+    warnings_out: list[str] = rt_state.setdefault("warnings", [])  # type: ignore[assignment]
+
+    def apply_workdir_path(raw_wpath: str, via_header: bool, raw_line: str) -> None:
+        nonlocal cur_wdir, seen_workdir_in_pass, seen_workdir_via_directive
+        if seen_workdir_in_pass:
+            if not via_header and seen_workdir_via_directive:
+                raise SystemExit(
+                    f"{prog}: duplicate 'workdir' directive in {bundle_label}: {raw_line!r} "
+                    f"(only one 'workdir' directive is allowed)"
+                )
+            if not prepass_only:
+                warnings_out.append(
+                    f"duplicate header 'Bundle-Workdir' in {SPEC_FILE_NAME}; overriding previous value"
+                )
+        seen_workdir_in_pass = True
+        if not via_header:
+            seen_workdir_via_directive = True
+        seen_header_keys.add("Bundle-Workdir")
+        cand_wdir = Path(raw_wpath).expanduser()
+        cand_wdir = cand_wdir.resolve() if cand_wdir.is_absolute() else (eff_spec_dir / cand_wdir).resolve()
+        if not cand_wdir.exists():
+            raise SystemExit(f"{prog}: workdir directory not found: {raw_wpath} (resolved to {cand_wdir})")
+        if not cand_wdir.is_dir():
+            raise SystemExit(f"{prog}: workdir path is not a directory: {raw_wpath} (resolved to {cand_wdir})")
+        cur_wdir = cand_wdir
+        rt_state["wdir"] = cand_wdir
+        new_bvars = builtin_vars(cand_wdir, piped=piped, spec_dir=eff_spec_dir)
+        bvars[".workdir"] = new_bvars[".workdir"]
+        bvars[".dir"] = new_bvars[".dir"]
+        if ".vcs" not in caller_vars and "vcs" not in caller_vars:
+            bvars[".vcs"] = new_bvars[".vcs"]
+            bvars["vcs"] = new_bvars["vcs"]
+        if not prepass_only:
+            entries.append(("workdir", str(cand_wdir), None, list(cur_chain)))
+
+    def apply_mount_paths(raw_mpaths: list[str], via_header: bool, cond_expr: str | None) -> None:
+        nonlocal seen_mount_directive
+        if via_header:
+            if "Bundle-Mount" in seen_header_keys or seen_mount_directive:
+                if not prepass_only:
+                    warnings_out.append(
+                        f"duplicate header 'Bundle-Mount' in {SPEC_FILE_NAME}; overriding previous value"
+                    )
+                    entries[:] = [e for e in entries if e[0] != "mount"]
+            seen_header_keys.add("Bundle-Mount")
+        else:
+            if "Bundle-Mount" in seen_header_keys and not seen_mount_directive:
+                if not prepass_only:
+                    warnings_out.append(
+                        f"duplicate header 'Bundle-Mount' in {SPEC_FILE_NAME}; overriding previous value"
+                    )
+                    entries[:] = [e for e in entries if e[0] != "mount"]
+                seen_header_keys.discard("Bundle-Mount")
+            seen_mount_directive = True
+        for raw_mpath in raw_mpaths:
+            clean_m = raw_mpath.strip()
+            if not clean_m:
+                continue
+            cand_m = Path(clean_m).expanduser()
+            cand_m = cand_m.resolve() if cand_m.is_absolute() else (eff_spec_dir / cand_m).resolve()
+            if not cand_m.exists():
+                raise SystemExit(f"{prog}: mount path not found: {clean_m} (resolved to {cand_m})")
+            if not prepass_only:
+                entries.append(("mount", str(cand_m), cond_expr, list(cur_chain)))
 
     def promote_export(var_key: str) -> None:
         if var_key not in local_exports:
@@ -933,12 +1050,6 @@ def _parse_spec_pass(
                         f"{prog}: 'workdir' directive is only allowed in root {SPEC_FILE_NAME} "
                         f"(found in {bundle_label}): {line!r}"
                     )
-                if seen_workdir_in_pass:
-                    raise SystemExit(
-                        f"{prog}: duplicate 'workdir' directive in {bundle_label}: {line!r} "
-                        f"(only one 'workdir' directive is allowed)"
-                    )
-                seen_workdir_in_pass = True
                 try:
                     parts = shlex.split(line)
                 except ValueError as exc:
@@ -947,23 +1058,7 @@ def _parse_spec_pass(
                     raise SystemExit(
                         f"{prog}: invalid workdir directive in {bundle_label}: {line!r} (expected 'workdir <path>')"
                     )
-                raw_wpath = parts[1].strip()
-                cand_wdir = Path(raw_wpath).expanduser()
-                cand_wdir = cand_wdir.resolve() if cand_wdir.is_absolute() else (eff_spec_dir / cand_wdir).resolve()
-                if not cand_wdir.exists():
-                    raise SystemExit(f"{prog}: workdir directory not found: {raw_wpath} (resolved to {cand_wdir})")
-                if not cand_wdir.is_dir():
-                    raise SystemExit(f"{prog}: workdir path is not a directory: {raw_wpath} (resolved to {cand_wdir})")
-                cur_wdir = cand_wdir
-                rt_state["wdir"] = cand_wdir
-                new_bvars = builtin_vars(cand_wdir, piped=piped, spec_dir=eff_spec_dir)
-                bvars[".workdir"] = new_bvars[".workdir"]
-                bvars[".dir"] = new_bvars[".dir"]
-                if ".vcs" not in caller_vars and "vcs" not in caller_vars:
-                    bvars[".vcs"] = new_bvars[".vcs"]
-                    bvars["vcs"] = new_bvars["vcs"]
-                if not prepass_only:
-                    entries.append(("workdir", str(cand_wdir), cond_expr, list(cur_chain)))
+                apply_workdir_path(parts[1].strip(), via_header=False, raw_line=line)
             elif line == "mount" or line.startswith("mount "):
                 if in_child_bundle or is_external:
                     raise SystemExit(
@@ -978,16 +1073,60 @@ def _parse_spec_pass(
                     raise SystemExit(
                         f"{prog}: invalid mount directive in {bundle_label}: {line!r} (expected 'mount <path...>')"
                     )
-                for raw_mpath in parts[1:]:
-                    clean_m = raw_mpath.strip()
-                    if not clean_m:
-                        continue
-                    cand_m = Path(clean_m).expanduser()
-                    cand_m = cand_m.resolve() if cand_m.is_absolute() else (eff_spec_dir / cand_m).resolve()
-                    if not cand_m.exists():
-                        raise SystemExit(f"{prog}: mount path not found: {clean_m} (resolved to {cand_m})")
+                apply_mount_paths(parts[1:], via_header=False, cond_expr=cond_expr)
+            elif line == "header" or line.startswith("header "):
+                if in_child_bundle or is_external:
                     if not prepass_only:
-                        entries.append(("mount", str(cand_m), cond_expr, list(cur_chain)))
+                        b_kind = "external" if is_external else "local"
+                        warnings_out.append(
+                            f"ignored {line!r} in {b_kind} bundle {bundle_label} "
+                            f"(only allowed in root {SPEC_FILE_NAME})"
+                        )
+                    continue
+                _ensure_root_spec_trusted(root_spec_file, trust_state, f"'{line}'{origin_s}", prog)
+                hdr_key, hdr_val = _parse_header_directive(line, bundle_label, prog)
+                if hdr_key in _RESERVED_TRANSPORT_HEADERS:
+                    if not prepass_only:
+                        warnings_out.append(
+                            f"ignored reserved transport header {hdr_key!r} in {SPEC_FILE_NAME}"
+                        )
+                    continue
+                if hdr_key == "Bundle-Workdir":
+                    try:
+                        w_parts = shlex.split(hdr_val)
+                    except ValueError as exc:
+                        raise SystemExit(
+                            f"{prog}: invalid Bundle-Workdir header in {bundle_label}: {line!r}: {exc}"
+                        )
+                    if len(w_parts) != 1 or not w_parts[0].strip():
+                        raise SystemExit(
+                            f"{prog}: invalid Bundle-Workdir header in {bundle_label}: {line!r} "
+                            f"(expected single directory path)"
+                        )
+                    apply_workdir_path(w_parts[0].strip(), via_header=True, raw_line=line)
+                    continue
+                if hdr_key == "Bundle-Mount":
+                    try:
+                        m_parts = [p for p in shlex.split(hdr_val) if p.strip()]
+                    except ValueError as exc:
+                        raise SystemExit(
+                            f"{prog}: invalid Bundle-Mount header in {bundle_label}: {line!r}: {exc}"
+                        )
+                    if not m_parts:
+                        raise SystemExit(
+                            f"{prog}: invalid Bundle-Mount header in {bundle_label}: {line!r} "
+                            f"(expected one or more paths)"
+                        )
+                    apply_mount_paths(m_parts, via_header=True, cond_expr=cond_expr)
+                    continue
+                if hdr_key in seen_header_keys:
+                    if not prepass_only:
+                        warnings_out.append(
+                            f"duplicate header {hdr_key!r} in {SPEC_FILE_NAME}; overriding previous value"
+                        )
+                seen_header_keys.add(hdr_key)
+                if not prepass_only:
+                    entries.append(("header", f"{hdr_key}\0{hdr_val}", cond_expr, list(cur_chain)))
             elif line == "file" or line.startswith("file "):
                 if prepass_only:
                     continue
@@ -1118,7 +1257,8 @@ def _parse_spec_pass(
             else:
                 raise SystemExit(
                     f"{prog}: invalid line in {bundle_label}: {line!r} (expected 'bundle ...', 'rule ...', "
-                    f"'file ...', 'cmd ...', 'prompt ...', 'let ...', 'export ...', 'workdir ...', 'mount ...', or 'if ...')"
+                    f"'file ...', 'cmd ...', 'prompt ...', 'let ...', 'export ...', 'header ...', 'workdir ...', "
+                    f"'mount ...', or 'if ...')"
                 )
 
     exec_nodes(ast_nodes, [])
@@ -1515,12 +1655,14 @@ def _assemble_bundle(
     boundary = secrets.token_hex(16)
     fragment_boundary = None if plain else boundary
     section_blocks: list[str] = []
-    warnings: list[str] = list(notes)
+    rt_warnings: list[str] = runtime_state.get("warnings", [])  # type: ignore[assignment]
+    warnings: list[str] = [*notes, *rt_warnings]
     pending_rules: list[tuple[str, str, str, list[str]]] = []
     middle_items: list[tuple[str, object]] = []
     spec_prompts: list[tuple[str, list[str]]] = []
     spec_exports: list[str] = []
     spec_mounts: list[str] = []
+    spec_headers: dict[str, str] = {}
     up_groups: dict[str, list[tuple[dict[str, object], str]]] = {
         "rules": [],
         "cmds": [],
@@ -1563,6 +1705,11 @@ def _assemble_bundle(
             spec_exports.append(val)
         elif kind == "mount" and val not in spec_mounts:
             spec_mounts.append(val)
+        elif kind == "header":
+            hk, hv = val.split("\0", 1)
+            if hk in spec_headers:
+                del spec_headers[hk]
+            spec_headers[hk] = hv
 
     dynamic_vars: set[str] = {
         "role",
@@ -1608,7 +1755,7 @@ def _assemble_bundle(
             )
         elif kind == "cmd":
             middle_items.append(("cmd", (val, list(entry_chain))))
-        elif kind in ("export", "workdir", "mount"):
+        elif kind in ("export", "workdir", "mount", "header"):
             pass
         elif kind == "file":
             clean = val.strip()
@@ -1797,14 +1944,26 @@ def _assemble_bundle(
         )
         if spec_mounts:
             header_lines.append(f"Bundle-Mount: {', '.join(spec_mounts)}")
+        for hk, hv in spec_headers.items():
+            if hk.startswith("Bundle-"):
+                header_lines.append(f"{hk}: {hv}")
+    context_headers: dict[str, str] = {}
     for exp_key in spec_exports:
         if exp_key == "workdir":
             continue
         val = session_vars.get(exp_key, "")
         if val != "":
             hdr_key = _normalize_header_name(exp_key)
-            header_lines.append(f"{hdr_key}: {val}")
-    header_lines.append(f"Workdir: {wdir}")
+            context_headers[hdr_key] = val
+    for hk, hv in spec_headers.items():
+        if not hk.startswith("Bundle-") and hk != "Workdir":
+            if hk in context_headers:
+                del context_headers[hk]
+            context_headers[hk] = hv
+    for hk, hv in context_headers.items():
+        header_lines.append(f"{hk}: {hv}")
+    workdir_hdr_val = spec_headers.get("Workdir", str(wdir))
+    header_lines.append(f"Workdir: {workdir_hdr_val}")
     header = "\n".join(header_lines) + "\n"
     blocks = [header, *section_blocks]
     return "\n".join(blocks), warnings

@@ -12,9 +12,10 @@ rules are loaded via `.context.bundle`.
   stream strictly to `stdout` (with diagnostics on `stderr`) for clean Unix
   pipeline composition (`todo ... -B | context | run`).
 - Declarative spec & two-layer prompt-cache stratification: `.bundle` specs
-  handle all conditional branching (`if`/`elif`/`else`), lexical `let` bindings,
-  session `export` headers, and root workspace directives (`workdir`, `mount`),
-  while `.md` rule bodies remain static Markdown templates (`# Description:` /
+  handle all conditional branching (`if`/`elif`/`else` with `|`, `and`/`or`,
+  and unary `<key>`/`!<key>`), lexical `let` bindings, session `export`
+  headers, and root directives (`header`, `workdir`, `mount`), while `.md` rule
+  bodies remain static Markdown templates (`# Description:` /
   YAML frontmatter stripping and `{{name}}` / `{{name:default}}` substitution
   only). Collected rules are
   partitioned into Layer 1 (session- and role-invariant rules plus the embedded
@@ -33,9 +34,10 @@ rules are loaded via `.context.bundle`.
   `from src.<module> import ...`; `build.py` strips intra-package imports and
   fails unless every stdlib import is also declared in `src/header.py` and
   every sibling dependency appears earlier in `MODULE_ORDER`.
-- Unified command-tree trust gate: every `cmd`, `let x=$(...)`, and
-  `file $(...)` across the root spec and any child or external bundle (including
-  `context --tree`) requires a trusted `(realpath, sha256)` command-tree digest
+- Unified command-tree trust gate: every `cmd`, `let x=$(...)`, `file $(...)`,
+  and root `header` across the root spec and any child or external bundle
+  (including `context --tree`) requires a trusted `(realpath, sha256)`
+  command-tree digest
   in `${XDG_STATE_HOME:-~/.local/state}/context-bundle/trusted.json` (while
   bundles explicitly requested on the CLI via `-b` / `--bundle <target>` are
   trusted by user invocation, both standalone and when overlaid on `-f <FILE>`);
@@ -51,12 +53,16 @@ rules are loaded via `.context.bundle`.
   paths, globs, or symlinks outside the repository), while explicit CLI `FILE`
   arguments remain unrestricted and overlapping file spans merge at first
   occurrence.
-- Protocol & downstream decoupling: the wire protocol (`Bundle-*` headers
-  including `Bundle-Workdir` and `Bundle-Mount`, `.var` engine builtins, root
-  `workdir`/`mount` directives, 4-kind JSON fragment markers, `--plain`, and
-  unconditional `<owner>.<repo>.<key>` / `<repo>.<key>` producer header
-  namespacing) is specified in `docs/protocol.md`, `context -h`, and
-  `README.md`; never hardcode `run-block` or `todo-md` internals.
+- Protocol & downstream decoupling: `docs/protocol.md` specifies strictly the
+  `context-bundle-protocol` v1 wire format (3-tier header taxonomy: Transport
+  `Bundle-Protocol`/`Bundle-Name`/`Bundle-Command`/`Bundle-Boundary`, Root
+  System `Bundle-Workdir`/`Bundle-Mount`/`Bundle-Pre-Run`/`Bundle-Post-Run`,
+  and Context `Key: Value` headers; unconditional `<owner>.<repo>.<key>` /
+  `<repo>.<key>` producer header namespacing on piped `stdin`; 4-kind JSON
+  fragment markers; and `--plain`), while `.bundle` directive syntax (`header`,
+  `workdir`, `mount`, `if`/`elif` conditions, `let` rebinding, and `.var`
+  engine builtins) is documented in `README.md` and `context -h`; never
+  hardcode `run-block` or `todo-md` internals.
 
 ## Package Independence & Compiled `AGENTS.md`
 

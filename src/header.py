@@ -138,8 +138,8 @@ HELP_SECTIONS = (
                 "Headers",
                 "Emits Bundle-Command, Bundle-Name: vitalio/context-bundle, "
                 "Bundle-Boundary: <nonce>, Bundle-Protocol: 1, Bundle-Workdir: <path>, "
-                "optional Bundle-Mount: <path, ...>, exported Key: Value headers (via 'export'), "
-                "and Workdir: <path>",
+                "optional Bundle-Mount: <path, ...> and root Bundle-* headers (via 'header'), "
+                "exported/root Key: Value headers (via 'export'/'header'), and Workdir: <path>",
             ),
             (
                 "Fragment markers",

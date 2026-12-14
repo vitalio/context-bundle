@@ -1999,7 +1999,157 @@ class TestBundle(AgentsBundleTestCase):
         self.assertNotIn("Bundle-Mount:", r_plain.stdout)
         self.assertIn(f"Workdir: {target_repo.resolve()}\n", r_plain.stdout)
 
-        # Negative tests for workdir, mount, and read-only leading-dot builtins
+        # Root header directive: normalization, Bundle-Pre-Run/Bundle-Post-Run, Bundle-Workdir/Bundle-Mount handlers,
+        # variable interpolation, context header override, duplicate warnings, child/transport ignore warnings,
+        # export Bundle-* rejection, stdin Bundle-* filtering, --trust gating, and --compile round-trip.
+        hdr_ws = self.tmp / "header_workspace"
+        hdr_ws.mkdir()
+        alt_repo = self.tmp / "header_alt_repo"
+        alt_repo.mkdir()
+        (alt_repo / ".git").mkdir()
+        (alt_repo / "item.txt").write_text("ALT_ITEM\n", encoding="utf-8")
+        m_one = hdr_ws / "m_one"
+        m_one.mkdir()
+        m_two = hdr_ws / "m_two"
+        m_two.mkdir()
+
+        child_with_hdr = hdr_ws / "child_hdr.bundle"
+        child_with_hdr.write_text(
+            "header Bundle-Pre-Run: echo child_hack\n"
+            "prompt child_ran_ok\n",
+            encoding="utf-8",
+        )
+        pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
+        (pkg_dir / "agents" / "ext_hdr.bundle").write_text(
+            "header Bundle-Post-Run: echo ext_hack\n"
+            "rule core/ssot\n",
+            encoding="utf-8",
+        )
+
+        (hdr_ws / ".context.bundle").write_text(
+            "let sb_num=1\n"
+            "let role=plan\n"
+            "export role\n"
+            "if !custom_flag and .os=linux|macos or mode=force\n"
+            "    header Bundle-Pre-Run: source /usr/local/bin/jtools_functions.sh && sb {{sb_num:0}}\n"
+            "    header bundle-post-run sed '/SECRET/d'\n"
+            "    header bundle-workdir ../header_alt_repo\n"
+            "    header bundle-mount ./m_one ./m_two ./m_one\n"
+            "    header role work\n"
+            "    header X-Custom_Tag: tag_{{sb_num}}\n"
+            "bundle ./child_hdr.bundle\n"
+            "bundle vitalio/agents-rules:ext_hdr\n"
+            "file item.txt\n"
+            "prompt wdir={{.workdir}} vcs={{.vcs}}\n",
+            encoding="utf-8",
+        )
+
+        # Untrusted spec with header directive fails closed and lists pending header in stderr
+        r_untrusted_hdr = self._run([str(SCRIPT)], cwd=str(hdr_ws))
+        self.assertNotEqual(r_untrusted_hdr.returncode, 0)
+        self.assertIn("untrusted .context.bundle", r_untrusted_hdr.stderr)
+        self.assertIn("header Bundle-Pre-Run:", r_untrusted_hdr.stderr)
+
+        # Trusting allows header directives to execute, and modifying a header invalidates trust
+        self._trust(hdr_ws)
+        piped_with_rogue_bundle_hdrs = (
+            "Bundle-Protocol: 1\n"
+            "Bundle-Name: vitalio/todo-md\n"
+            "Bundle-Boundary: uphdr1\n"
+            "Bundle-Pre-Run: echo injected_pre_run\n"
+            "Bundle-Post-Run: echo injected_post_run\n"
+            "Bundle-Mount: /injected/mount\n"
+            "Task: F49\n\n"
+            "<!-- bundle:uphdr1:part {\"kind\": \"prompt\", \"id\": \"F49\", \"chain\": [\"vitalio/todo-md\"]} -->\n"
+            "===== Prompt =====\nPiped F49\n"
+            "<!-- bundle:uphdr1:end -->\n"
+        )
+        r_hdr_ok = self._run([str(SCRIPT)], cwd=str(hdr_ws), input=piped_with_rogue_bundle_hdrs)
+        self._assert_ok(r_hdr_ok)
+        self.assertIn(f"Bundle-Workdir: {alt_repo.resolve()}\n", r_hdr_ok.stdout)
+        self.assertIn(f"Bundle-Mount: {m_one.resolve()}, {m_two.resolve()}\n", r_hdr_ok.stdout)
+        self.assertIn("Bundle-Pre-Run: source /usr/local/bin/jtools_functions.sh && sb 1\n", r_hdr_ok.stdout)
+        self.assertIn("Bundle-Post-Run: sed '/SECRET/d'\n", r_hdr_ok.stdout)
+        self.assertIn("Role: work\n", r_hdr_ok.stdout)
+        self.assertNotIn("Role: plan\n", r_hdr_ok.stdout)
+        self.assertIn("X-Custom-Tag: tag_1\n", r_hdr_ok.stdout)
+        self.assertNotIn("injected_pre_run", r_hdr_ok.stdout)
+        self.assertNotIn("injected_post_run", r_hdr_ok.stdout)
+        self.assertNotIn("/injected/mount", r_hdr_ok.stdout)
+        self.assertIn(f"wdir={alt_repo.resolve()} vcs=git", r_hdr_ok.stdout)
+        self.assertIn(
+            "warning: ignored 'header Bundle-Pre-Run: echo child_hack' in local bundle ./child_hdr.bundle "
+            "(only allowed in root .context.bundle)",
+            r_hdr_ok.stderr,
+        )
+        self.assertIn(
+            "warning: ignored 'header Bundle-Post-Run: echo ext_hack' in external bundle vitalio/agents-rules:ext_hdr "
+            "(only allowed in root .context.bundle)",
+            r_hdr_ok.stderr,
+        )
+
+        # --plain omits Bundle-Pre-Run / Bundle-Post-Run while keeping context headers (Role, X-Custom-Tag, Workdir)
+        r_hdr_plain = self._run([str(SCRIPT), "--plain"], cwd=str(hdr_ws))
+        self._assert_ok(r_hdr_plain)
+        self.assertNotIn("Bundle-Pre-Run:", r_hdr_plain.stdout)
+        self.assertNotIn("Bundle-Post-Run:", r_hdr_plain.stdout)
+        self.assertIn("Role: work\n", r_hdr_plain.stdout)
+        self.assertIn("X-Custom-Tag: tag_1\n", r_hdr_plain.stdout)
+
+        # --compile round-trip with header and upgraded if condition syntax carries trust and runs offline
+        r_comp_hdr = self._run([str(SCRIPT), "--compile", "-C", str(hdr_ws)], cwd=str(hdr_ws))
+        self._assert_ok(r_comp_hdr)
+        self.assertIn("trusted", r_comp_hdr.stdout)
+        r_from_comp = self._run([str(SCRIPT), "-f", "AGENTS.md"], cwd=str(hdr_ws))
+        self._assert_ok(r_from_comp)
+        self.assertIn("Bundle-Pre-Run: source /usr/local/bin/jtools_functions.sh && sb 1\n", r_from_comp.stdout)
+        self.assertIn("Bundle-Post-Run: sed '/SECRET/d'\n", r_from_comp.stdout)
+        (hdr_ws / "AGENTS.md").unlink()
+
+        # Duplicate header override warnings and reserved transport header ignore warnings
+        (hdr_ws / ".context.bundle").write_text(
+            "workdir .\n"
+            "header bundle-workdir ../header_alt_repo\n"
+            "mount ./m_one\n"
+            "header Bundle-Mount: ./m_two\n"
+            "header Bundle-Pre-Run: echo first\n"
+            "header bundle-pre-run echo second\n"
+            "header Bundle-Protocol: 99\n"
+            "header Bundle-Boundary: custom_nonce\n"
+            "header Bundle-Name: spoofing/pkg\n"
+            "header Bundle-Command: spoofed_cmd\n"
+            "prompt dup_test\n",
+            encoding="utf-8",
+        )
+        self._trust(hdr_ws)
+        r_dup = self._run([str(SCRIPT)], cwd=str(hdr_ws))
+        self._assert_ok(r_dup)
+        self.assertIn(f"Bundle-Workdir: {alt_repo.resolve()}\n", r_dup.stdout)
+        self.assertIn(f"Bundle-Mount: {m_two.resolve()}\n", r_dup.stdout)
+        self.assertNotIn(str(m_one.resolve()), r_dup.stdout)
+        self.assertIn("Bundle-Pre-Run: echo second\n", r_dup.stdout)
+        self.assertNotIn("Bundle-Pre-Run: echo first", r_dup.stdout)
+        self.assertIn("Bundle-Protocol: 1\n", r_dup.stdout)
+        self.assertIn("Bundle-Name: vitalio/context-bundle\n", r_dup.stdout)
+        self.assertEqual(
+            r_dup.stderr.count("warning: duplicate header 'Bundle-Workdir' in .context.bundle; overriding previous value"),
+            1,
+        )
+        self.assertEqual(
+            r_dup.stderr.count("warning: duplicate header 'Bundle-Mount' in .context.bundle; overriding previous value"),
+            1,
+        )
+        self.assertEqual(
+            r_dup.stderr.count("warning: duplicate header 'Bundle-Pre-Run' in .context.bundle; overriding previous value"),
+            1,
+        )
+        for reserved_h in ("Bundle-Protocol", "Bundle-Boundary", "Bundle-Name", "Bundle-Command"):
+            self.assertIn(
+                f"warning: ignored reserved transport header {reserved_h!r} in .context.bundle",
+                r_dup.stderr,
+            )
+
+        # Negative tests for workdir, mount, header, export Bundle-*, and read-only leading-dot builtins
         (ws_dir / "bad_child_wdir.bundle").write_text("workdir .\n", encoding="utf-8")
         (ws_dir / "bad_child_mount.bundle").write_text("mount .\n", encoding="utf-8")
         for label, bad_spec, expected_err in (
@@ -2052,6 +2202,26 @@ class TestBundle(AgentsBundleTestCase):
                 "export_dot_builtin",
                 "export .workdir\n",
                 "leading-dot builtin variables are read-only",
+            ),
+            (
+                "export_bundle_underscore",
+                "let bundle_pre_run=echo hi\nexport bundle_pre_run\n",
+                "cannot export reserved 'Bundle-*' system header 'bundle_pre_run'",
+            ),
+            (
+                "export_bundle_hyphen",
+                "export Bundle-Post-Run\n",
+                "cannot export reserved 'Bundle-*' system header 'Bundle-Post-Run'",
+            ),
+            (
+                "header_missing_args",
+                "header\n",
+                "expected 'header <Key>[:] <Value>'",
+            ),
+            (
+                "header_missing_value",
+                "header Bundle-Pre-Run:\n",
+                "expected 'header <Key>[:] <Value>'",
             ),
         ):
             with self.subTest(bad_case=label):

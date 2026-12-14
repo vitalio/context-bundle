@@ -33,6 +33,7 @@ class TestCLI(AgentsBundleTestCase):
         flat_help = " ".join(rh.stdout.split())
         self.assertIn("local agents/ and .context.bundle", flat_help)
         self.assertIn("Bundle-Workdir: <path>", flat_help)
+        self.assertIn("root Bundle-* headers (via 'header')", flat_help)
         self.assertNotIn("vitalio/agents-rules", rh.stdout)
         self.assertNotIn("--check-update", rh.stdout)
         self.assertNotIn("--self-update", rh.stdout)

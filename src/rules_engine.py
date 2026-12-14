@@ -96,7 +96,15 @@ def env_vars(prog: str | None = None) -> dict[str, str]:
     return out
 
 
-def _validate_if_condition_tokens(cond_expr: str, prog: str) -> list[tuple[str, str, set[str]]]:
+def _split_cond_values(expected: str) -> set[str]:
+    out: set[str] = set()
+    for part in expected.split("|"):
+        for sub in part.split(","):
+            out.add(sub.strip())
+    return out
+
+
+def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[str, str, set[str]]]]:
     s = cond_expr.strip()
     if s.endswith(":"):
         raise SystemExit(f"{prog}: trailing ':' is not allowed in condition {cond_expr!r}")
@@ -106,38 +114,74 @@ def _validate_if_condition_tokens(cond_expr: str, prog: str) -> list[tuple[str, 
         raise SystemExit(f"{prog}: invalid condition {cond_expr!r}: {exc}")
     if not tokens:
         raise SystemExit(f"{prog}: empty if condition")
-    parsed: list[tuple[str, str, set[str]]] = []
+    clauses: list[list[tuple[str, str, set[str]]]] = []
+    cur_clause: list[tuple[str, str, set[str]]] = []
+    expect_pred = True
+    last_op: str | None = None
     for tok in tokens:
+        if tok in ("and", "or"):
+            if expect_pred:
+                raise SystemExit(
+                    f"{prog}: unexpected boolean operator {tok!r} in 'if {cond_expr}'"
+                )
+            if tok == "or":
+                clauses.append(cur_clause)
+                cur_clause = []
+            expect_pred = True
+            last_op = tok
+            continue
         if "!=" in tok:
             k, expected = tok.split("!=", 1)
             op = "!="
+            allowed = _split_cond_values(expected)
         elif "=" in tok:
             k, expected = tok.split("=", 1)
             op = "="
+            allowed = _split_cond_values(expected)
+        elif tok.startswith("!"):
+            k = tok[1:]
+            op = "="
+            allowed = {""}
         else:
-            raise SystemExit(
-                f"{prog}: invalid condition token {tok!r} in 'if {cond_expr}' (expected key=val or key!=val)"
-            )
+            k = tok
+            op = "!="
+            allowed = {""}
         k_clean = k.strip()
         if not VAR_NAME_RE.fullmatch(k_clean):
             raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in condition {cond_expr!r}")
-        allowed = {v.strip() for v in expected.split(",")}
-        parsed.append((op, k_clean, allowed))
-    return parsed
+        cur_clause.append((op, k_clean, allowed))
+        expect_pred = False
+        last_op = None
+    if expect_pred:
+        raise SystemExit(
+            f"{prog}: trailing boolean operator {last_op!r} in 'if {cond_expr}'"
+        )
+    clauses.append(cur_clause)
+    return clauses
+
+
+def _validate_if_condition_tokens(cond_expr: str, prog: str) -> list[tuple[str, str, set[str]]]:
+    return [pred for clause in _parse_if_condition_clauses(cond_expr, prog) for pred in clause]
 
 
 def eval_if_condition(cond_expr: str, vars_map: dict[str, str], prog: str | None = None) -> bool:
     p = prog or prog_name()
-    for op, k, raw_allowed in _validate_if_condition_tokens(cond_expr, p):
-        actual = vars_map.get(k, "")
-        allowed = {_render_rule_vars(v, vars_map).strip() for v in raw_allowed}
-        if op == "!=":
-            if actual in allowed:
-                return False
-        else:
-            if actual not in allowed:
-                return False
-    return True
+    for clause in _parse_if_condition_clauses(cond_expr, p):
+        clause_ok = True
+        for op, k, raw_allowed in clause:
+            actual = vars_map.get(k, "")
+            allowed = {_render_rule_vars(v, vars_map).strip() for v in raw_allowed}
+            if op == "!=":
+                if actual in allowed:
+                    clause_ok = False
+                    break
+            else:
+                if actual not in allowed:
+                    clause_ok = False
+                    break
+        if clause_ok:
+            return True
+    return False
 
 
 def _preprocess_bundle_lines(raw_text: str, prog: str) -> list[tuple[int, str]]:
@@ -1119,11 +1163,21 @@ def collect_directive_items(
                 if rendered_line == "export" or rendered_line.startswith("export "):
                     exp_raw = rendered_line[len("export") :].strip()
                     for tok in re.split(r"[\s,]+", exp_raw):
+                        if not tok:
+                            continue
                         if tok.startswith("."):
                             raise SystemExit(
                                 f"{prog}: invalid export {tok!r} "
                                 f"(leading-dot builtin variables are read-only)"
                             )
+                        norm_tok = tok.lower().replace("-", "_")
+                        if norm_tok.startswith("bundle_"):
+                            raise SystemExit(
+                                f"{prog}: cannot export reserved 'Bundle-*' system header {tok!r}; "
+                                f"use 'header' in root {SPEC_FILE_NAME}"
+                            )
+                    continue
+                if rendered_line == "header" or rendered_line.startswith("header "):
                     continue
                 if rendered_line in ("workdir", "mount") or rendered_line.startswith(("workdir ", "mount ")):
                     kw = rendered_line.split()[0]
