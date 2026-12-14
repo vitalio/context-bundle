@@ -30,7 +30,7 @@
 # 🎯 [NEXT] F49: Add root-only header directive (Bundle-Pre-Run, Bundle-Post-Run, workdir/mount sugar), Bundle-* export prohibition, and trust gating
 
 - Bump: `MINOR`
-- Add the root-only `header <Key>[:] <Value>` directive, 3-tier protocol header taxonomy (`Transport`, `Root System Bundle-*`, `Context`), and `Bundle-*` export prohibition across `src/bundle.py`, `src/header.py`, `docs/protocol.md`, `README.md`, and `AGENTS.md`:
+- Add the root-only `header <Key>[:] <Value>` directive, 3-tier protocol header taxonomy (`Transport`, `Root System Bundle-*`, `Context`), `Bundle-*` export prohibition, and remove legacy `Workdir:` / dotless `os`/`vcs`/`piped` shims across `src/bundle.py`, `src/rules_engine.py`, `src/upstream.py`, `src/header.py`, `docs/protocol.md`, `README.md`, and `AGENTS.md`:
   - **Syntax & case-insensitive `Title-Kebab-Case` normalization**:
     - Accept both `header Bundle-Pre-Run: source /usr/local/bin/jtools_functions.sh && sb 1` / `header Bundle-Post-Run: sed '/SECRET/d'` and `header bundle-pre-run ...` / `header bundle-post-run ...` (optional trailing `:` after `<Key>`), normalizing `<Key>` via `_normalize_header_name()` so `bundle-pre-run` and `bundle-post-run` resolve to `Bundle-Pre-Run` and `Bundle-Post-Run`.
     - Interpolate `{{var:default}}` template placeholders in `<Value>` using current bundle variables (`bvars`).
@@ -44,9 +44,19 @@
     - Route `header bundle-mount <path...>` through the `Bundle-Mount` handler (parsing space-separated paths via `shlex.split`, resolving relative to `.dir` with `~` expansion, verifying each path exists on disk, deduplicating, and emitting `Bundle-Mount: <abs_1>, <abs_2>, ...`), keeping repeatable `mount <path...>` as syntactic sugar.
     - Require `context --trust` for `header` directives in `.context.bundle` / compiled `AGENTS.md`: include `header` directives in `_static_inspect_root_trust_ast()`, `_collect_spec_trust_tree()`, and the command-tree trust digest in `src/bundle.py` alongside `cmd`.
     - Emit custom root headers (such as `Bundle-Pre-Run: ...` and `Bundle-Post-Run: ...`) in the protocol preamble and allow root non-`Bundle-*` `header` definitions to override `export` headers of the same normalized name.
-  - **Documentation & clickable Markdown links**:
-    - Document the `header` directive, 3-tier header taxonomy, and `Bundle-Pre-Run` / `Bundle-Post-Run` headers in `docs/protocol.md`, `README.md`, and `AGENTS.md`, and turn the plain backtick references to `[docs/protocol.md](docs/protocol.md)` and `[docs/adr/0001-compiled-agents-md.md](docs/adr/0001-compiled-agents-md.md)` in `README.md` into clickable Markdown links.
-- Add unit tests in `tests/test_bundle.py` and `tests/test_cli.py` covering `header Key: Value` and `header key value` normalization (`Bundle-Pre-Run`, `Bundle-Post-Run`), `Bundle-Workdir`/`Bundle-Mount` handler dispatch, duplicate `header` warnings, child/external bundle and transport-header ignore warnings, `export bundle_*` rejection, `--trust` enforcement, and `--compile` round-trips.
+  - **Remove legacy `Workdir:` and dotless `os`/`vcs`/`piped` aliases**:
+    - In `src/rules_engine.py` (`default_vars()`, `_is_invariant_condition_var()`) and `src/bundle.py`, expose only leading-dot engine builtins (`.os`, `.vcs`, `.piped`, `.workdir`, `.dir`) and remove dotless `os`, `vcs`, and `piped` fallback keys (updating tests in `tests/` to `.os`, `.vcs`, `.piped`).
+    - In `src/upstream.py` (`parse_stdin_pipe()`), set `result.workdir` strictly from `Bundle-Workdir:` (removing the legacy `kl == "workdir"` fallback so any non-`Bundle-*` `Workdir:` header from a producer is simply namespaced under `<producer>.workdir`).
+    - In `src/bundle.py`, emit `Bundle-Workdir: <wdir>` in standard protocol output (`not plain`) and emit `Workdir: <wdir>` only when `--plain` / `CONTEXT_BUNDLE_PLAIN=1` is active.
+  - **Scope `docs/protocol.md` strictly to the wire protocol & add clickable Markdown links**:
+    - Keep `docs/protocol.md` 100% focused on the `context-bundle-protocol` v1 wire format without `.bundle` directive syntax or legacy references:
+      1. Stream Layout (preamble header block, body sections `===== Rules =====`, `===== $ <command> =====`, `===== Prompt =====`, and `--plain` mode).
+      2. Three-Tier Header Taxonomy & `Bundle-*` System Headers (Transport headers: `Bundle-Protocol`, `Bundle-Name`, `Bundle-Command`, `Bundle-Boundary`; Root System headers: `Bundle-Workdir`, `Bundle-Mount`, `Bundle-Pre-Run`, `Bundle-Post-Run`; Context headers: non-`Bundle-*` `Key: Value`).
+      3. Producer Header Namespacing on Piped `stdin` (`Bundle-Name: <owner>/<repo>` -> `<owner>.<repo>.<key>` and unambiguous `<repo>.<key>`, duplicate producer rejection, and ignoring incoming `Bundle-Mount` / `Bundle-Pre-Run` / `Bundle-Post-Run` on `stdin`).
+      4. Typed Fragment Markers & Stream Merging (`<!-- bundle:<nonce>:part <json> -->` .. `<!-- bundle:<nonce>:end -->`, 4 canonical kinds `rule`, `file`, `cmd`, `prompt`, rule deduplication/stratification, and file span merging).
+    - Move/keep `.var` engine builtins (`.os`, `.vcs`, `.piped`, `.workdir`, `.dir`), `let` rebinding, and root `.context.bundle` directives (`header`, `workdir`, `mount`) exclusively in `README.md` (`.context.bundle Format & Directive Reference`) and `AGENTS.md`.
+    - Turn the plain backtick references to `[docs/protocol.md](docs/protocol.md)` and `[docs/adr/0001-compiled-agents-md.md](docs/adr/0001-compiled-agents-md.md)` in `README.md` into clickable Markdown links.
+- Add unit tests in `tests/test_bundle.py` and `tests/test_cli.py` covering `header Key: Value` and `header key value` normalization (`Bundle-Pre-Run`, `Bundle-Post-Run`), `Bundle-Workdir`/`Bundle-Mount` handler dispatch, duplicate `header` warnings, child/external bundle and transport-header ignore warnings, `export bundle_*` rejection, `--trust` enforcement, `--compile` round-trips, `Bundle-Workdir` vs `--plain` `Workdir` emission, and dot-only `.os`/`.vcs`/`.piped` builtins.
 
 # ⚪ [NEW] B5: Support -C/--dir flag together with --list/-l
 
