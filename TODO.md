@@ -1,4 +1,4 @@
-# 🎯 [NEXT] B4: Align --rule and --list CLI flag/target parsing (-C/--dir, --plain) with context -h
+# 🔎 [REVIEW] B4: Align --rule and --list CLI flag/target parsing (-C/--dir, --plain) with context -h — *Aligned --rule and --list CLI flag/target parsing (-C/--dir, --plain, multi-rule tokens) with context -h*
 
 - Depends on: F50
 - Bump: `PATCH`

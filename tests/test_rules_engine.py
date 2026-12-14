@@ -26,17 +26,96 @@ class TestRulesEngine(AgentsBundleTestCase):
                 self.assertNotIn("agents/os/linux.md", rp.stdout)
                 self.assertNotIn("agents/vcs/git.md", rp.stdout)
 
-        # Multi-target rule CLI and exclude rejection
-        rm = self._run(
-            [str(SCRIPT), "--rule", "vitalio/agents-rules:core/start", "vitalio/agents-rules:core/ssot"],
-            cwd=str(self.tmp),
-            capture_output=True,
-            text=True,
-            check=False,
+        # Multi-target rule CLI (explicit, comma-separated, space-separated, multi-package) and exclude rejection
+        for multi_args in (
+            ["vitalio/agents-rules:core/start", "vitalio/agents-rules:core/ssot"],
+            ["vitalio/agents-rules:core/start,core/ssot"],
+            ["vitalio/agents-rules:core/start", "core/ssot"],
+            ["vitalio/agents-rules:core/start,core/ssot", "stack/python-cli", "py_min=3.11"],
+        ):
+            with self.subTest(multi_args=multi_args):
+                rm = self._run(
+                    [str(SCRIPT), "--rule", *multi_args],
+                    cwd=str(self.tmp),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self._assert_ok(rm)
+                self.assertIn("Start priority", rm.stdout)
+                self.assertIn("Single source of truth", rm.stdout)
+                if "py_min=3.11" in multi_args:
+                    self.assertIn("Python 3.11+ compatibility", rm.stdout)
+
+        # Multi-package targets in a single --rule invocation and in .bundle rule directive
+        pkg_root = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
+        other_pkg = pkg_root / "other_owner" / "repo2" / "agents"
+        other_pkg.mkdir(parents=True, exist_ok=True)
+        (other_pkg / "repo2.md").write_text(
+            "# Description: Repo2 sole rule\n- OTHER_OWNER_REPO2_BODY\n",
+            encoding="utf-8",
         )
-        self._assert_ok(rm)
-        self.assertIn("Start priority", rm.stdout)
-        self.assertIn("Single source of truth", rm.stdout)
+        (other_pkg / "extra.md").write_text(
+            "# Description: Repo2 extra rule\n- OTHER_OWNER_EXTRA_BODY\n",
+            encoding="utf-8",
+        )
+        rm_pkgs = self._run(
+            [
+                str(SCRIPT),
+                "--rule",
+                "vitalio/agents-rules:core/start,core/ssot",
+                "other_owner/repo2:extra",
+                "vitalio/todo-md",
+            ],
+            cwd=str(self.tmp),
+        )
+        self._assert_ok(rm_pkgs)
+        self.assertIn("Start priority", rm_pkgs.stdout)
+        self.assertIn("Single source of truth", rm_pkgs.stdout)
+        self.assertIn("OTHER_OWNER_EXTRA_BODY", rm_pkgs.stdout)
+        self.assertIn("Task management (`todo`)", rm_pkgs.stdout)
+
+        # Standalone repo2 shorthand after pkg1:a (when repo2 has sole rule)
+        (other_pkg / "extra.md").unlink()
+        rm_shorthand = self._run(
+            [str(SCRIPT), "--rule", "vitalio/agents-rules:core/start", "other_owner/repo2"],
+            cwd=str(self.tmp),
+        )
+        self._assert_ok(rm_shorthand)
+        self.assertIn("Start priority", rm_shorthand.stdout)
+        self.assertIn("OTHER_OWNER_REPO2_BODY", rm_shorthand.stdout)
+
+        # Space-separated unknown rule in active package fails in that package without git clone fallback
+        r_missing_second = self._run(
+            [str(SCRIPT), "--rule", "vitalio/agents-rules:core/start", "core/testing"],
+            cwd=str(self.tmp),
+        )
+        self.assertNotEqual(r_missing_second.returncode, 0)
+        self.assertIn("unknown rule 'core/testing' in package 'vitalio/agents-rules'", r_missing_second.stderr)
+
+        # Empty comma items fail fast
+        for bad_target in (
+            "vitalio/agents-rules:core/start,",
+            "vitalio/agents-rules:,core/start",
+            "vitalio/agents-rules:core/start,,core/ssot",
+        ):
+            with self.subTest(bad_target=bad_target):
+                r_empty_comma = self._run([str(SCRIPT), "--rule", bad_target], cwd=str(self.tmp))
+                self.assertNotEqual(r_empty_comma.returncode, 0)
+                self.assertIn("expected <package>:<item>", r_empty_comma.stderr)
+
+        # .bundle rule directive parity (comma-separated, space-separated inherited package, multi-package)
+        bundle_spec = self.tmp / ".context.bundle"
+        bundle_spec.write_text(
+            "rule vitalio/agents-rules:core/start,core/ssot stack/python-cli other_owner/repo2 py_min=3.12\n",
+            encoding="utf-8",
+        )
+        rb_parity = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp))
+        self._assert_ok(rb_parity)
+        self.assertIn("Start priority", rb_parity.stdout)
+        self.assertIn("Single source of truth", rb_parity.stdout)
+        self.assertIn("Python 3.12+ compatibility", rb_parity.stdout)
+        self.assertIn("OTHER_OWNER_REPO2_BODY", rb_parity.stdout)
 
         rex = self._run(
             [str(SCRIPT), "--rule", "vitalio/agents-rules:core/start", "-core/ssot"],

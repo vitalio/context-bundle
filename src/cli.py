@@ -171,6 +171,96 @@ def cmd_uninstall() -> int:
     return 0
 
 
+def _flag_is_option_value(args: list[str], *flags: str) -> bool:
+    value_opts = {"-p", "--prompt", "-f", "--file", "-C", "--dir", "-b", "--bundle", "-x", "--exclude", "--max-lines", "--max-tokens"}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in flags:
+            return False
+        if a in value_opts:
+            i += 2
+            continue
+        i += 1
+    return True
+
+
+def _run_rule_command(args: list[str], prog: str) -> int:
+    refresh = False
+    verbose = False
+    work_dir: Path | None = None
+    rest_tokens: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--rule":
+            i += 1
+        elif a == "--refresh":
+            refresh = True
+            i += 1
+        elif a in ("-v", "--verbose"):
+            verbose = True
+            i += 1
+        elif a == "--plain":
+            i += 1
+        elif a in ("-C", "--dir"):
+            if i + 1 >= len(args):
+                raise SystemExit(f"{prog}: {a} requires a directory path")
+            work_dir = Path(args[i + 1]).expanduser()
+            i += 2
+        elif a in ("-b", "--bundle", "-f", "--file", "-p", "--prompt") or a.startswith("--"):
+            raise SystemExit(f"{prog}: unknown option: {a}")
+        else:
+            rest_tokens.append(a)
+            i += 1
+    targets, vmap = _parse_rule_directive_tokens(
+        rest_tokens,
+        prog,
+        work_dir=work_dir,
+        refresh=refresh,
+    )
+    merged_vmap = {**env_vars(prog), **vmap}
+    items = []
+    for target in targets:
+        items.extend(
+            collect_directive_items(
+                "rule",
+                target,
+                cli_vars=merged_vmap,
+                work_dir=work_dir,
+                refresh=refresh,
+            )
+        )
+    out = format_collected_rules(items, verbose=verbose)
+    if out:
+        sys.stdout.write(out + "\n")
+    return 0
+
+
+def _run_list_command(args: list[str], prog: str) -> int:
+    usage = f"{prog}: usage: {prog} --list [package]"
+    work_dir: Path | None = None
+    positionals: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--list", "-l"):
+            i += 1
+        elif a in ("-C", "--dir"):
+            if i + 1 >= len(args):
+                raise SystemExit(f"{prog}: {a} requires a directory path")
+            work_dir = Path(args[i + 1]).expanduser()
+            i += 2
+        elif a.startswith("-"):
+            raise SystemExit(usage)
+        else:
+            positionals.append(a)
+            i += 1
+    if len(positionals) > 1:
+        raise SystemExit(usage)
+    return cmd_list_rules(positionals[0] if positionals else None, work_dir=work_dir)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     prog = prog_name()
@@ -183,30 +273,10 @@ def main(argv: list[str] | None = None) -> int:
     if args and args[0] in ("bundle", "rule"):
         sys.stderr.write(f"{prog}: unknown bare command '{args[0]}'; did you mean '--{args[0]}'?\n")
         return 2
-    if args and args[0] == "--rule":
-        refresh = "--refresh" in args[1:]
-        verbose = "-v" in args[1:] or "--verbose" in args[1:]
-        rest_tokens = [a for a in args[1:] if a not in ("--refresh", "-v", "--verbose")]
-        targets, vmap = _parse_rule_directive_tokens(rest_tokens, prog)
-        merged_vmap = {**env_vars(prog), **vmap}
-        items = []
-        for target in targets:
-            items.extend(
-                collect_directive_items(
-                    "rule",
-                    target,
-                    cli_vars=merged_vmap,
-                    refresh=refresh,
-                )
-            )
-        out = format_collected_rules(items, verbose=verbose)
-        if out:
-            sys.stdout.write(out + "\n")
-        return 0
-    if args and args[0] in ("--list", "-l"):
-        if len(args) > 2:
-            raise SystemExit(f"{prog}: usage: {prog} --list [package]")
-        return cmd_list_rules(args[1] if len(args) == 2 else None)
+    if "--rule" in args and not _flag_is_option_value(args, "--rule"):
+        return _run_rule_command(args, prog)
+    if ("--list" in args or "-l" in args) and "--trust" not in args and not _flag_is_option_value(args, "--list", "-l"):
+        return _run_list_command(args, prog)
     if args and args[0] == "--update-cache":
         return cmd_update_cache()
     if args and args[0] == "--init":

@@ -1162,7 +1162,13 @@ def _parse_spec_pass(
                         entries.append(("cmd", cmd_str, cond_expr, list(cur_chain)))
             elif line == "rule" or line.startswith("rule "):
                 parts = shlex.split(line)
-                targets, vmap = _parse_rule_directive_tokens(parts[1:], prog)
+                targets, vmap = _parse_rule_directive_tokens(
+                    parts[1:],
+                    prog,
+                    default_pkg=default_pkg,
+                    work_dir=eff_spec_dir,
+                    refresh=refresh,
+                )
                 if prepass_only:
                     continue
                 eff_vmap = {**active_vars, **vmap, **caller_vars}

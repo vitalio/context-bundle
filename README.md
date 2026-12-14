@@ -200,9 +200,10 @@ exact top-down declaration order:
   `./...`, `../...`, `<skill_dir>`, or URL) includes one or more atomic `.md`
   rule or `SKILL.md` files from `agents/` or `skills/` (`<repo>.md`,
   `default.md`, or the sole rule in `agents/*.md` for package shorthand
-  `<owner>/<repo>[@<ref>]`, `<name>.md`, `<dir>/SKILL.md`, or an explicit
-  package-relative path, stripping leading `# Description:` or YAML
-  `--- ... ---` frontmatter).
+  `<owner>/<repo>[@<ref>]`, comma-separated `<pkg>:<name1>,<name2>` or
+  space-separated `<pkg>:<name1> <name2>` sharing `<pkg>`, `<name>.md`,
+  `<dir>/SKILL.md`, or an explicit package-relative path, stripping leading
+  `# Description:` or YAML `--- ... ---` frontmatter).
 - `file <path|glob|slice...>` includes space-separated repository files, globs
   (`*`, `?`, `[`, and recursive `**`; matches are sorted and `.git` and
   `__pycache__` are skipped), 1-based inclusive line-range slices

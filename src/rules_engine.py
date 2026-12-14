@@ -376,10 +376,164 @@ def _parse_md_text(raw_text: str, fallback_desc: str) -> tuple[str, str]:
     return desc, "\n".join(body_lines).strip("\r\n")
 
 
-def _parse_rule_directive_tokens(tokens: list[str], prog: str) -> tuple[list[str], dict[str, str]]:
+def _locate_existing_pkg_dir(
+    pkg_id: str,
+    work_dir: Path | None = None,
+) -> Path | None:
+    if "{" in pkg_id or "*" in pkg_id or _is_url_spec(pkg_id):
+        return None
+    is_explicit_path = pkg_id in (".", "..") or pkg_id.startswith(("./", "../", "~/", "/"))
+    if "@" not in pkg_id or is_explicit_path:
+        local_dir = Path(pkg_id).expanduser()
+        if work_dir is not None and not local_dir.is_absolute():
+            cand = (work_dir / local_dir).resolve()
+            if cand.is_dir():
+                return cand
+        if local_dir.is_dir():
+            return local_dir.resolve()
+        if is_explicit_path:
+            return None
+    try:
+        repo_part, ref = _split_pkg_ref(pkg_id, prog_name())
+        _, slug = _package_url_and_slug(pkg_id)
+    except SystemExit:
+        return None
+    if _PKG_OVERLAY:
+        embedded = _PKG_OVERLAY[0] / slug
+        if (embedded / "agents").is_dir():
+            return embedded
+        return None
+    local_override = os.environ.get("CONTEXT_BUNDLE_LOCAL_PKG_DIR")
+    if not ref and local_override and Path(local_override).is_dir():
+        lo_path = Path(local_override)
+        sub_pkg = lo_path / repo_part
+        if sub_pkg.is_dir():
+            return sub_pkg
+        if (lo_path / "agents").is_dir():
+            return lo_path
+    cdir = cache_dir_path() / "packages" / slug
+    if cdir.is_dir():
+        return cdir
+    return None
+
+
+def _is_subsequent_repo_shorthand(
+    token: str,
+    active_pkg: str,
+    work_dir: Path | None = None,
+    refresh: bool = False,
+    upstream_rules: dict[str, str] | None = None,
+) -> bool:
+    s_clean = token.strip()
+    if not _is_repo_shorthand_spec(s_clean):
+        return False
+    if "@" in s_clean:
+        return True
+    active_dir = _locate_existing_pkg_dir(active_pkg, work_dir=work_dir)
+    seg1 = s_clean.split("/", 1)[0].lower()
+    if active_dir is not None:
+        if (active_dir / "agents" / seg1).is_dir() or _target_exists_in_pkg(active_dir, s_clean, kind="rule"):
+            return False
+    if _locate_existing_pkg_dir(s_clean, work_dir=work_dir) is not None:
+        return True
+    if _is_nested_repo_shorthand(
+        s_clean,
+        active_pkg,
+        pkg_dir=active_dir,
+        work_dir=work_dir,
+        refresh=refresh,
+        kind="rule",
+        upstream_rules=upstream_rules,
+    ):
+        return True
+    return active_dir is not None
+
+
+def _expand_rule_target_tokens(
+    raw_targets: list[str],
+    prog: str,
+    default_pkg: str | None = None,
+    work_dir: Path | None = None,
+    refresh: bool = False,
+    upstream_rules: dict[str, str] | None = None,
+) -> list[str]:
+    targets: list[str] = []
+    active_pkg: str | None = default_pkg
+    for raw in raw_targets:
+        s = raw.strip()
+        if not s:
+            continue
+        if _is_url_spec(s):
+            idx = s.rfind(":")
+            scheme_end = s.find("://") + 2
+            if idx <= scheme_end or s.endswith((".md", ".bundle")):
+                active_pkg = None
+                targets.append(s)
+            else:
+                pkg_part = s[:idx].strip()
+                item_part = s[idx + 1 :].strip()
+                if not pkg_part or not item_part:
+                    raise SystemExit(f"{prog}: invalid target {s!r}; expected <package>:<item>")
+                active_pkg = pkg_part
+                parts = [p.strip() for p in item_part.split(",")]
+                if any(not p for p in parts):
+                    raise SystemExit(f"{prog}: invalid target {s!r}; expected <package>:<item>")
+                for p in parts:
+                    targets.append(f"{pkg_part}:{p}")
+            continue
+        if ":" in s:
+            pkg_part, item_part = s.split(":", 1)
+            pkg_clean = pkg_part.strip()
+            item_clean = item_part.strip()
+            if not pkg_clean or not item_clean:
+                raise SystemExit(f"{prog}: invalid target {s!r}; expected <package>:<item>")
+            active_pkg = pkg_clean
+            parts = [p.strip() for p in item_clean.split(",")]
+            if any(not p for p in parts):
+                raise SystemExit(f"{prog}: invalid target {s!r}; expected <package>:<item>")
+            for p in parts:
+                targets.append(f"{pkg_clean}:{p}")
+            continue
+        if _is_local_path_spec(s):
+            targets.append(s)
+            continue
+        parts = [p.strip() for p in s.split(",")] if "," in s else [s]
+        if any(not p for p in parts):
+            raise SystemExit(f"{prog}: invalid target {s!r}; expected <package>:<item>")
+        for part in parts:
+            if _is_url_spec(part) or _is_local_path_spec(part):
+                active_pkg = None
+                targets.append(part)
+            elif active_pkg is not None:
+                if _is_subsequent_repo_shorthand(
+                    part,
+                    active_pkg,
+                    work_dir=work_dir,
+                    refresh=refresh,
+                    upstream_rules=upstream_rules,
+                ):
+                    active_pkg = None
+                    targets.append(part)
+                elif active_pkg == default_pkg:
+                    targets.append(part)
+                else:
+                    targets.append(f"{active_pkg}:{part}")
+            else:
+                targets.append(part)
+    return targets
+
+
+def _parse_rule_directive_tokens(
+    tokens: list[str],
+    prog: str,
+    default_pkg: str | None = None,
+    work_dir: Path | None = None,
+    refresh: bool = False,
+    upstream_rules: dict[str, str] | None = None,
+) -> tuple[list[str], dict[str, str]]:
     if not tokens:
         raise SystemExit(f"{prog}: missing target in rule directive")
-    targets: list[str] = []
+    raw_targets: list[str] = []
     vars_map: dict[str, str] = {}
     seen_var = False
     for tok in tokens:
@@ -396,11 +550,19 @@ def _parse_rule_directive_tokens(tokens: list[str], prog: str) -> tuple[list[str
                 raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in {s!r}")
             vars_map[k_clean] = v.strip()
         elif not seen_var:
-            targets.append(s)
+            raw_targets.append(s)
         else:
             raise SystemExit(f"{prog}: unexpected argument {s!r} after key=val in rule directive")
-    if not targets:
+    if not raw_targets:
         raise SystemExit(f"{prog}: missing target in rule directive")
+    targets = _expand_rule_target_tokens(
+        raw_targets,
+        prog,
+        default_pkg=default_pkg,
+        work_dir=work_dir,
+        refresh=refresh,
+        upstream_rules=upstream_rules,
+    )
     return targets, vars_map
 
 
@@ -1194,7 +1356,14 @@ def collect_directive_items(
                     )
                 sub_kind = parts[0]
                 if sub_kind == "rule":
-                    sub_targets, sub_vars = _parse_rule_directive_tokens(parts[1:], prog)
+                    sub_targets, sub_vars = _parse_rule_directive_tokens(
+                        parts[1:],
+                        prog,
+                        default_pkg=child_pkg,
+                        work_dir=sub_wdir,
+                        refresh=refresh,
+                        upstream_rules=upstream_rules,
+                    )
                 else:
                     s_tgt, _ex, sub_vars = _parse_directive_tokens(parts[1:], prog)
                     sub_targets = [s_tgt]
@@ -1509,9 +1678,13 @@ def _referenced_packages_in_spec(spec_file: Path) -> list[str]:
         if len(parts) < 2:
             continue
         kind = parts[0]
-        tokens = [t for t in parts[1:] if "=" not in t]
-        if kind == "bundle":
-            tokens = tokens[:1]
+        if kind == "rule":
+            try:
+                tokens, _ = _parse_rule_directive_tokens(parts[1:], prog_name(), work_dir=spec_file.parent)
+            except SystemExit:
+                tokens = [t for t in parts[1:] if "=" not in t]
+        else:
+            tokens = [t for t in parts[1:] if "=" not in t][:1]
         for tok in tokens:
             if "{" in tok or tok.startswith(("http://", "https://", "file://")):
                 continue

@@ -197,6 +197,70 @@ class TestCLI(AgentsBundleTestCase):
             )
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("unknown bundle 'nope'", r.stderr)
+        with self.subTest(case="--list and -l accept -C and --dir before or after flag"):
+            list_repo = self.tmp / "cli_list_dir_repo"
+            (list_repo / "agents").mkdir(parents=True)
+            (list_repo / "agents" / "dir_rule.md").write_text(
+                "# Description: Dir scoped rule\n- Dir rule body.\n",
+                encoding="utf-8",
+            )
+            (list_repo / ".context.bundle").write_text(
+                "bundle vitalio/todo-md\n",
+                encoding="utf-8",
+            )
+            for argv_case in (
+                ["-C", str(list_repo), "--list"],
+                ["--dir", str(list_repo), "-l"],
+                ["--list", "-C", str(list_repo)],
+                ["-l", "--dir", str(list_repo)],
+                ["-C", str(list_repo), "--list", "vitalio/todo-md"],
+                ["--list", "vitalio/todo-md", "-C", str(list_repo)],
+            ):
+                r_list = self._run([str(SCRIPT), *argv_case], cwd=str(self.tmp))
+                self._assert_ok(r_list)
+                self.assertIn(str(list_repo.resolve()), r_list.stdout)
+                self.assertIn("vitalio/todo-md", r_list.stdout)
+            for bad_argv, expected_err in (
+                (["--list", "pkg1", "pkg2"], "usage: context --list [package]"),
+                (["--list", "--bogus"], "usage: context --list [package]"),
+                (["--list", "-C"], "-C requires a directory path"),
+            ):
+                r_bad_list = self._run([str(SCRIPT), *bad_argv], cwd=str(self.tmp))
+                self.assertNotEqual(r_bad_list.returncode, 0)
+                self.assertIn(expected_err, r_bad_list.stderr)
+
+        with self.subTest(case="--rule accepts --plain, -v/--verbose, --refresh, and -C/--dir in any order"):
+            rule_repo = self.tmp / "cli_rule_dir_repo"
+            (rule_repo / "agents").mkdir(parents=True)
+            (rule_repo / "agents" / "local_only.md").write_text(
+                "# Description: Local only\n- Local only rule in {{.workdir}}.\n",
+                encoding="utf-8",
+            )
+            for argv_case in (
+                ["--plain", "--rule", "vitalio/agents-rules:core/ssot"],
+                ["--rule", "vitalio/agents-rules:core/ssot", "--plain"],
+                ["-v", "--plain", "--rule", "vitalio/agents-rules:core/ssot"],
+                ["--rule", "--plain", "-v", "--refresh", "vitalio/agents-rules:core/ssot"],
+                ["-C", str(rule_repo), "--plain", "--rule", "local_only"],
+                ["--rule", "local_only", "-C", str(rule_repo), "--plain"],
+                ["--dir", str(rule_repo), "--rule", "./agents/local_only.md", "--plain"],
+            ):
+                r_rule = self._run([str(SCRIPT), *argv_case], cwd=str(self.tmp))
+                self._assert_ok(r_rule)
+                self.assertNotIn("Bundle-Boundary", r_rule.stdout)
+            for bad_argv, expected_err in (
+                (["--rule", "vitalio/agents-rules:core/start", "-core/ssot"], "excludes are not supported: '-core/ssot'"),
+                (["--rule", "vitalio/agents-rules:core/start", "--bogus"], "unknown option: --bogus"),
+                (["--bogus", "--rule", "vitalio/agents-rules:core/start"], "unknown option: --bogus"),
+                (["--rule", "vitalio/agents-rules:core/start", "-b", "vitalio/todo-md"], "unknown option: -b"),
+                (["--rule", "vitalio/agents-rules:core/start", "-f", ".context.bundle"], "unknown option: -f"),
+                (["--rule", "vitalio/agents-rules:core/start", "-p", "hi"], "unknown option: -p"),
+                (["--rule", "-C"], "-C requires a directory path"),
+            ):
+                r_bad_rule = self._run([str(SCRIPT), *bad_argv], cwd=str(self.tmp))
+                self.assertNotEqual(r_bad_rule.returncode, 0)
+                self.assertIn(expected_err, r_bad_rule.stderr)
+
         with self.subTest(case="bare bundle and rule commands fail with exit code 2 and did-you-mean hint"):
             for bare in ("bundle", "rule"):
                 r_bare = self._run(
