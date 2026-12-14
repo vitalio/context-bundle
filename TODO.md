@@ -1,12 +1,3 @@
-# 🔎 [REVIEW] F50: Display live TTY progress indicator while executing cmd directives during bundle assembly — *Added live TTY progress indicator for cmd directive execution in _run_cmd() with /dev/tty and interactive stderr support, NO_COLOR handling, and unit tests.*
-
-- Depends on: F49
-- Bump: `PATCH`
-- When assembling a bundle that executes `cmd` directives (`_run_cmd()` in `src/bundle.py`), display a concise dimmed progress line on the controlling terminal (`/dev/tty` when available and interactive, or `stderr` when `sys.stderr.isatty()`) before running each command and clear or complete it when finished:
-  - Avoid silent multi-second hangs in pipelines such as `todo -B | context ticket=725801 | run` where `stdout` is piped into `run` and a `cmd` directive performs network/API requests.
-  - Ensure progress messages never pollute `stdout` bundle output or break non-TTY test captures (`NO_COLOR` / non-interactive pipes without `/dev/tty`).
-- Add unit tests in `tests/test_bundle.py` verifying that `cmd` execution output remains clean and TTY progress helper handles missing `/dev/tty` gracefully.
-
 # 🎯 [NEXT] B4: Align --rule and --list CLI flag/target parsing (-C/--dir, --plain) with context -h
 
 - Depends on: F50
