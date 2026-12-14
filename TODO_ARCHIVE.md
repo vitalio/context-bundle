@@ -1,3 +1,9 @@
+# ❌ [CANCELED] B5: Support -C/--dir flag together with --list/-l — *2026-12-14, Merged into B4*
+
+- Problem: running 'context -C <dir> --list' fails with 'context: unknown option: --list', and 'context --list -C <dir>' fails with 'context: usage: context --list [package]'.
+- Context: '--list' subcommand parser currently rejects '-C'/'--dir' before or after '--list'.
+- Impact: callers inspecting local agents/ and .context.bundle from another working directory cannot pass '-C <dir>' to '--list'.
+
 # ✅ [DONE] F49: Add root-only header directive, if/elif condition syntax (|, and/or, key/!key), wire-only protocol.md, and trust gating — *2026-12-14, verified: root-only header directive, 3-tier header taxonomy, upgraded if/elif condition syntax (|, and/or, unary key/!key), wire-only docs/protocol.md, trust gating, and unit tests*
 
 - Bump: `MINOR`
