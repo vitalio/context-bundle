@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Bundle assembly, directives, headers, and fragment marker tests for context-bundle."""
+import contextlib
+import io
 import os
+from unittest import mock
 import shutil
 import re
 import subprocess
@@ -8,7 +11,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from tests.helpers import AgentsBundleTestCase, SCRIPT
+from tests.helpers import _TtyStringIO, AgentsBundleTestCase, SCRIPT
 
 
 class TestBundle(AgentsBundleTestCase):
@@ -781,12 +784,13 @@ class TestBundle(AgentsBundleTestCase):
 
         # 4. Verify build_bundle records neutral provenance chain and command telemetry (rc/ms)
         records: list[dict[str, object]] = []
-        body, warnings = mod.build_bundle(
-            work_dir=self.tmp,
-            extra_files=["cli_note.txt"],
-            prompt_text="CLI prompt",
-            records=records,
-        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            body, warnings = mod.build_bundle(
+                work_dir=self.tmp,
+                extra_files=["cli_note.txt"],
+                prompt_text="CLI prompt",
+                records=records,
+            )
         self.assertIn("command exited 7: exit 7", warnings)
         self.assertIn("leaf_ok", body)
         self.assertIn("root_ok", body)
@@ -2497,6 +2501,72 @@ class TestCompiledSource(AgentsBundleTestCase):
         self.assertNotEqual(r_untrusted_agents.returncode, 0)
         self.assertIn("untrusted AGENTS.md", r_untrusted_agents.stderr)
         self.assertIn("untrusted_compiled_cmd", r_untrusted_agents.stderr)
+
+
+    def test_cmd_tty_progress_indicator_and_missing_dev_tty_fallback(self):
+        mod = self._load_bundle_module()
+
+        # 1. Custom/fake tty_path receives dimmed progress before execution and clear sequence after completion
+        fake_tty = self.tmp / "progress_tty.log"
+        rc, out, ms = mod._run_cmd("printf clean_cmd_stdout", self.tmp, tty_path=fake_tty)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, "clean_cmd_stdout")
+        self.assertGreaterEqual(ms, 0)
+        tty_raw = fake_tty.read_text(encoding="utf-8")
+        self.assertIn("running $ printf clean_cmd_stdout ...", tty_raw)
+        self.assertIn("\033[2m", tty_raw)
+        self.assertIn("\033[2K", tty_raw)
+
+        # 2. NO_COLOR omits ANSI escape sequences while still clearing the progress line
+        fake_tty_nocolor = self.tmp / "progress_nocolor.log"
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}, clear=False):
+            rc_nc, out_nc, _ = mod._run_cmd(
+                "printf nocolor_stdout && echo 'extra   spaces   and_long_command_token_1234567890_abcdef'",
+                self.tmp,
+                tty_path=fake_tty_nocolor,
+            )
+        self.assertEqual(rc_nc, 0)
+        self.assertIn("nocolor_stdout", out_nc)
+        nc_raw = fake_tty_nocolor.read_text(encoding="utf-8")
+        self.assertIn("running $ printf nocolor_stdout", nc_raw)
+        self.assertNotIn("\033[", nc_raw)
+
+        # 3. Missing /dev/tty falls back gracefully: uses interactive stderr when isatty(), or silent None when non-TTY
+        missing_tty = self.tmp / "nonexistent_dir" / "missing_tty"
+        non_tty_err = io.StringIO()
+        with contextlib.redirect_stderr(non_tty_err):
+            stream_none, should_close_none = mod._open_progress_tty(missing_tty)
+            self.assertIsNone(stream_none)
+            self.assertFalse(should_close_none)
+            rc_m, out_m, _ = mod._run_cmd("printf quiet_non_tty", self.tmp, tty_path=missing_tty)
+        self.assertEqual(rc_m, 0)
+        self.assertEqual(out_m, "quiet_non_tty")
+        self.assertEqual(non_tty_err.getvalue(), "")
+
+        tty_err = _TtyStringIO()
+        with contextlib.redirect_stderr(tty_err):
+            stream_fb, should_close_fb = mod._open_progress_tty(missing_tty)
+            self.assertIs(stream_fb, tty_err)
+            self.assertFalse(should_close_fb)
+            rc_fb, out_fb, _ = mod._run_cmd("printf fallback_stderr_tty", self.tmp, tty_path=missing_tty)
+        self.assertEqual(rc_fb, 0)
+        self.assertEqual(out_fb, "fallback_stderr_tty")
+        self.assertIn("running $ printf fallback_stderr_tty ...", tty_err.getvalue())
+
+        # 4. Bundle assembly with cmd directives keeps stdout and non-TTY stderr completely clean
+        (self.tmp / ".context.bundle").write_text(
+            "cmd printf bundle_cmd_clean_out\n"
+            "prompt Progress test prompt\n",
+            encoding="utf-8",
+        )
+        self._trust()
+        r_bundle = self._run([str(SCRIPT)], cwd=str(self.tmp))
+        self._assert_ok(r_bundle)
+        self.assertEqual(r_bundle.stderr, "")
+        self.assertIn("===== $ printf bundle_cmd_clean_out =====\nbundle_cmd_clean_out", r_bundle.stdout)
+        self.assertNotIn("running $", r_bundle.stdout)
+        self.assertNotIn("\033[2m", r_bundle.stdout)
+        self.assertNotIn("\033[2K", r_bundle.stdout)
 
 
 if __name__ == "__main__":

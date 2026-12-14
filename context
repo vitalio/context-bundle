@@ -4476,37 +4476,123 @@ def parse_spec(
     return out_entries
 
 
-def _run_spec_command(cmd_str: str, cwd: Path) -> tuple[int, str, int]:
+def _open_progress_tty(tty_path: str | Path = "/dev/tty"):
+    """Open the controlling terminal for live cmd progress, or fallback to interactive stderr."""
+    stderr_tty = False
+    try:
+        stderr_tty = bool(sys.stderr and sys.stderr.isatty())
+    except Exception:
+        stderr_tty = False
+    if not stderr_tty and str(tty_path) == "/dev/tty":
+        return None, False
+    try:
+        stream = open(tty_path, "w", encoding="utf-8", errors="replace")
+        if str(tty_path) == "/dev/tty":
+            try:
+                if not stream.isatty():
+                    stream.close()
+                    return (sys.stderr, False) if stderr_tty else (None, False)
+            except Exception:
+                stream.close()
+                return (sys.stderr, False) if stderr_tty else (None, False)
+        return stream, True
+    except OSError:
+        if stderr_tty:
+            return sys.stderr, False
+        return None, False
+
+
+def _format_cmd_progress(cmd_str: str, max_len: int = 72) -> str:
+    single = " ".join(cmd_str.strip().split())
+    if len(single) > max_len:
+        single = single[: max_len - 3] + "..."
+    return f"{prog_name()}: running $ {single} ..."
+
+
+def _write_tty_progress(stream, text: str, *, clear: bool = False) -> None:
+    if stream is None:
+        return
+    no_color = bool(os.environ.get("NO_COLOR", "").strip()) or os.environ.get("TERM", "") == "dumb"
+    try:
+        if clear:
+            if no_color:
+                stream.write("\r" + (" " * len(text)) + "\r")
+            else:
+                stream.write("\r\033[2K")
+        else:
+            if no_color:
+                stream.write(f"\r{text}")
+            else:
+                stream.write(f"\r\033[2m{text}\033[0m")
+        stream.flush()
+    except OSError:
+        pass
+
+
+def _run_spec_command(
+    cmd_str: str,
+    cwd: Path,
+    *,
+    show_progress: bool = False,
+    tty_path: str | Path = "/dev/tty",
+) -> tuple[int, str, int]:
     t0 = time.monotonic()
     prog = prog_name()
     self_dir = str(Path(__file__).resolve().parent)
-    if not _has_unsafe_shell_syntax(cmd_str) and re.match(rf"^(?:{re.escape(prog)}|context)\s+--tree(?:\s+.*)?$", cmd_str):
-        try:
-            parts = shlex.split(cmd_str)[2:]
-            out = _tree_from_args(parts, default_dir=cwd).rstrip()
-            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-            return 0, out, elapsed_ms
-        except SystemExit as exc:
-            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-            return 1, str(exc), elapsed_ms
-
-    shell_bin = os.environ.get("CONTEXT_BUNDLE_SHELL", "").strip() or "bash"
-    env = {**os.environ, "PYTHONUTF8": "1"}
-    env["PATH"] = f"{self_dir}{os.pathsep}{Path.home() / '.local/bin'}{os.pathsep}{env.get('PATH', '')}"
+    progress_stream = None
+    close_stream = False
+    progress_msg = ""
+    if show_progress:
+        progress_stream, close_stream = _open_progress_tty(tty_path)
+        if progress_stream is not None:
+            progress_msg = _format_cmd_progress(cmd_str)
+            _write_tty_progress(progress_stream, progress_msg, clear=False)
     try:
-        r = subprocess.run(
-            [shell_bin, "-c", cmd_str],
-            cwd=str(cwd),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            env=env,
-            check=False,
-        )
-        elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-        return r.returncode, r.stdout.decode("utf-8", errors="replace").rstrip(), elapsed_ms
-    except OSError as exc:
-        elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-        return 1, f"[error running {cmd_str!r}: {exc}]", elapsed_ms
+        if not _has_unsafe_shell_syntax(cmd_str) and re.match(rf"^(?:{re.escape(prog)}|context)\s+--tree(?:\s+.*)?$", cmd_str):
+            try:
+                parts = shlex.split(cmd_str)[2:]
+                out = _tree_from_args(parts, default_dir=cwd).rstrip()
+                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+                return 0, out, elapsed_ms
+            except SystemExit as exc:
+                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+                return 1, str(exc), elapsed_ms
+
+        shell_bin = os.environ.get("CONTEXT_BUNDLE_SHELL", "").strip() or "bash"
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        env["PATH"] = f"{self_dir}{os.pathsep}{Path.home() / '.local/bin'}{os.pathsep}{env.get('PATH', '')}"
+        try:
+            r = subprocess.run(
+                [shell_bin, "-c", cmd_str],
+                cwd=str(cwd),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                env=env,
+                check=False,
+            )
+            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+            return r.returncode, r.stdout.decode("utf-8", errors="replace").rstrip(), elapsed_ms
+        except OSError as exc:
+            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+            return 1, f"[error running {cmd_str!r}: {exc}]", elapsed_ms
+    finally:
+        if progress_stream is not None:
+            _write_tty_progress(progress_stream, progress_msg, clear=True)
+            if close_stream:
+                try:
+                    progress_stream.close()
+                except OSError:
+                    pass
+
+
+def _run_cmd(
+    cmd_str: str,
+    cwd: Path,
+    *,
+    show_progress: bool = True,
+    tty_path: str | Path = "/dev/tty",
+) -> tuple[int, str, int]:
+    return _run_spec_command(cmd_str, cwd, show_progress=show_progress, tty_path=tty_path)
 
 
 def _compiled_block_of(path: Path) -> CompiledBlock | None:
@@ -4920,7 +5006,7 @@ def _assemble_bundle(
                 records.append(dict(up_meta))
         elif m_kind == "cmd":
             cmd_val, cmd_chain = m_payload  # type: ignore[misc]
-            rc, out, elapsed_ms = _run_spec_command(cmd_val, wdir)
+            rc, out, elapsed_ms = _run_cmd(cmd_val, wdir)
             if rc != 0:
                 warnings.append(f"command exited {rc}: {cmd_val}")
             cmd_meta: dict[str, object] = {

@@ -1,4 +1,4 @@
-# 🎯 [NEXT] F50: Display live TTY progress indicator while executing cmd directives during bundle assembly
+# 🔎 [REVIEW] F50: Display live TTY progress indicator while executing cmd directives during bundle assembly — *Added live TTY progress indicator for cmd directive execution in _run_cmd() with /dev/tty and interactive stderr support, NO_COLOR handling, and unit tests.*
 
 - Depends on: F49
 - Bump: `PATCH`
