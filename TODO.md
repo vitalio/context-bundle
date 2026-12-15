@@ -1,1 +1,27 @@
+# 🎯 [NEXT] B6: Clean up Tier 3 protocol header examples, piped Bundle-Workdir error text, and dead helper code
 
+- Bump: `PATCH`
+- Clean up Tier 3 context header examples in protocol documentation, align the empty piped `Bundle-Workdir` error diagnostic, and remove unused helper functions, constants, and dead parameters across `docs/protocol.md`, `README.md`, `src/header.py`, `src/bundle.py`, `src/rules_engine.py`, and `tests/`:
+  - **Tier 3 context header examples & namespacing prose (`docs/protocol.md`, `README.md`, `src/header.py`)**:
+    - In `docs/protocol.md` (Section 2 table, Tier 3 `Context` row), replace `(`Role`, `Task`, `Title`, `Dir`, `Workdir`, custom keys)` with `(`Role`, `Task`, `Title`, `Dir`, `Cmd`, custom keys)` so the table does not suggest emitting unprefixed `Workdir` alongside `Dir`.
+    - In `docs/protocol.md` (Section 3, `Producer Header Namespacing on Piped stdin`), keep the dedicated boundary bullet `Unprefixed Workdir: as a Tier 3 context header` and update the subsequent `Unconditional <owner>.<repo>.<key> and <repo>.<key> namespacing` bullet to remove `(including Dir or Workdir)` and use `vitalio.todo_md.task`, `vitalio.todo_md.dir`, `vitalio.todo_md.cmd` and `todo_md.task`, `todo_md.dir`, `todo_md.cmd` as the examples.
+    - In `README.md` (`Bundle Output Protocol & Piped Input`), replace `vitalio.todo_md.workdir` and `todo_md.workdir` in the producer namespacing example list with `vitalio.todo_md.cmd` and `todo_md.cmd` while keeping the note that unprefixed `Workdir:` on `stdin` is treated as a regular Tier 3 context header.
+    - In `src/header.py` (`HELP_SECTIONS` -> `Bundle Output Protocol` -> `Piped bundles`), remove the redundant parenthetical `(including Workdir:)` from `Bundle-Name: <producer> namespaces all non-Bundle-* headers as <owner>.<repo>.<key> and unambiguous <repo>.<key>`.
+  - **Empty piped `Bundle-Workdir` diagnostic (`src/bundle.py`, `tests/test_bundle.py`)**:
+    - In `cmd_bundle()` (`src/bundle.py`), update the error message when `piped_workdir` is empty from `f"{prog}: empty Workdir in piped input\n"` to `f"{prog}: empty Bundle-Workdir in piped input\n"`, and assert the exact message in `tests/test_bundle.py` (`empty_piped` subtest).
+  - **Remove unused constants, functions, and dead parameters (`src/header.py`, `src/rules_engine.py`, `src/bundle.py`, `tests/test_rules_engine.py`)**:
+    - Remove unused `EMBEDDED_BUNDLE_RULE_ID` from `src/header.py`.
+    - Remove unused `resolve_bundle_text()` and redundant `default_vars()` alias from `src/rules_engine.py` (updating `tests/test_rules_engine.py` to test `builtin_vars()` directly).
+    - Simplify `_parse_directive_tokens()` in `src/rules_engine.py` to return `tuple[str, dict[str, str]]` (`(targets[0], vars_map)` without the always-empty `[]` excludes element), remove the dead `excludes: list[str] | None = None` parameter from `collect_directive_items()` and `render_directive()`, and update callers in `src/rules_engine.py` and `src/bundle.py`.
+    - Remove the unused `bundle_target: str | None = None` parameter from `cmd_bundle()` in `src/bundle.py`.
+- Affected files & symbols:
+  - `docs/protocol.md`, `README.md`
+  - `src/header.py` (`EMBEDDED_BUNDLE_RULE_ID`, `HELP_SECTIONS`)
+  - `src/rules_engine.py` (`default_vars`, `_parse_directive_tokens`, `resolve_bundle_text`, `collect_directive_items`, `render_directive`)
+  - `src/bundle.py` (`_parse_spec_pass`, `_assemble_bundle`, `cmd_bundle`)
+  - `tests/test_bundle.py`, `tests/test_rules_engine.py`, `tests/test_cli.py`
+- Acceptance criteria:
+  - `docs/protocol.md`, `README.md`, and `context -h` (`src/header.py`) no longer list `Workdir` as a recommended Tier 3 context header alongside `Dir` while preserving the boundary rule that unprefixed `Workdir:` on `stdin` is treated as a Tier 3 producer header.
+  - Empty `Bundle-Workdir:` on `stdin` fails with `context: empty Bundle-Workdir in piped input`.
+  - Unused `EMBEDDED_BUNDLE_RULE_ID`, `resolve_bundle_text()`, `default_vars()`, `bundle_target`, and dead `excludes` parameters/tuple items are removed cleanly.
+  - `python3 build.py && python3 build.py --check` and `python3 -m unittest discover -s tests` pass with zero regressions.
