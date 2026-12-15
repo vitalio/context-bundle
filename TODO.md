@@ -1,4 +1,4 @@
-# 🔎 [REVIEW] F51: Remove transitional if-condition syntax shims, reject stdin unprefixed Workdir and Tier 2 Bundle-* overrides, enforce fail-fast single-line preamble headers, keep docs/protocol.md purely wire-scoped, and export agents/bundle.md with Bundle Directives in -h — *Removed transitional condition/workdir shims, hardened protocol preamble & Tier 2 headers, added Bundle Directives to -h, and embedded agents/bundle.md*
+# 🎯 [NEXT] F51: Remove transitional if-condition syntax shims, reject stdin unprefixed Workdir and Tier 2 Bundle-* overrides, enforce fail-fast single-line preamble headers, keep docs/protocol.md purely wire-scoped, and export agents/bundle.md with Bundle Directives in -h — *Join nested if conditions and else branch_comb with 'and' across rules_engine.py and bundle.py*
 
 - Depends on: F49 -> F50 -> B4
 - Bump: `MINOR`
@@ -7,6 +7,9 @@
     - Require `|` as the sole value-list separator in `<key>=<v1>|<v2>` and `<key>!=<v1>|<v2>` (reject comma `,` in condition values with a clear syntax error pointing to `|`).
     - Reject trailing empty comparisons `<key>=` and `<key>!=` with an empty right-hand side (require unary `if !<key>` and `if <key>`).
     - Require explicit `and` or `or` between multiple condition predicates on the same `if` / `elif` line (reject adjacent space-separated predicates without `and` / `or`).
+  - **Canonical `and`-joining for nested `if` stacks and `else` branch conditions (`src/rules_engine.py`, `src/bundle.py`, `tests/test_bundle.py`, `tests/test_rules_engine.py`)**:
+    - In `strip_if_blocks_and_lines()` and `collect_directive_items()` (`src/rules_engine.py`) and `_collect_bundle_entries()` (`src/bundle.py`), join `branch_conds` (`branch_comb`), nested `cond_stack` items (`cond_s` / `cond_expr`), and parent-child `(cond_expr, cond_s)` / `(cond_expr, sub_cond)` pairs with `" and "` instead of `" "` so `_cond_is_invariant()` (`_validate_if_condition_tokens()`) and `context --list` always receive valid canonical condition syntax for nested `if` blocks (such as `if role=work|design|review` -> `if lifecycle=1`) and `if`/`elif`/`else` fallthrough branches.
+    - Add unit tests in `tests/test_bundle.py` and `tests/test_rules_engine.py` covering nested `if` blocks and `if`/`elif`/`else` branches with `rule` directives evaluated through `_cond_is_invariant()` and `context --list`.
   - **Strict leading-dot `.var` engine builtins (`src/rules_engine.py`, `src/bundle.py`)**:
     - Expose only `.os`, `.vcs`, `.piped`, `.workdir`, and `.dir` in `default_vars()` and `_is_invariant_condition_var()`, removing dotless `os`, `vcs`, and `piped` fallback keys.
   - **Accept `Bundle-Workdir` on `stdin`, stop intercepting unprefixed `Workdir:`, and protect `Output only` Tier 2 `Bundle-*` headers (`src/upstream.py`, `src/bundle.py`)**:
