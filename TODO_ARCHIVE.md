@@ -1,3 +1,20 @@
+# ✅ [DONE] B7: Fix nested if/elif/else condition traces, remove dead bundle evaluator and legacy shims — *2026-12-15, verified: accurate nested if/elif/else condition traces & Layer-1 invariance, dead bundle evaluator and legacy trust shim removed, shell-template extraction unified*
+
+- Bump: `PATCH`
+- Fix nested `if`/`elif`/`else` condition tracing and Layer-1 invariance checks, and remove dead/duplicated code in `src/rules_engine.py` and `src/bundle.py`:
+  - **Accurate `if`/`elif`/`else` branch condition tracing & Layer-1 invariance (`src/rules_engine.py`, `src/bundle.py`)**:
+    - Add a condition negation helper in `src/rules_engine.py` that negates condition clauses (`k=v1|v2` <-> `k!=v1|v2`, `k` <-> `!k`, and De Morgan conjunction across `or` clauses) into valid condition syntax.
+    - In `_parse_spec_pass()` (`src/bundle.py:989-1000`), push the effective branch condition (negated prior branch conditions joined with `" and "`, plus `b_cond` for `elif`) onto `cond_stack` for both `elif` and `else` branches so `_cond_is_invariant()` checks all upstream branch variables and `-v`/`--verbose` provenance headers (`# [if <cond> rule ...]`) reflect the true active branch condition instead of positive failed `if` conditions.
+    - In `strip_if_blocks_and_lines()` (`src/rules_engine.py:312-328`) and `_write_catalog_section()` (`src/rules_engine.py:1657-1664`), keep top-level single-depth `if <cond>`, `elif <cond>`, and `else` labels in `context --list`, while joining nested conditions (depth > 1) using negated prior branch conditions so `--list` never emits ungrammatical `"if ... and elif ..."` or `"if else and ..."` strings.
+  - **Dead code & duplicate helper removal (`src/rules_engine.py`, `src/bundle.py`, `tests/`)**:
+    - Remove the unused 165-line `if kind == "bundle":` branch from `collect_directive_items()` (`src/rules_engine.py:1273-1436`), and update direct unit test calls in `tests/test_bundle.py` and `tests/test_rules_engine.py` to test bundle evaluation via `parse_spec()` / `build_bundle()`.
+    - Remove the legacy nested `{"trusted": {"/path": {"sha256": "..."}}}` compatibility shim from `_load_trusted_store()` (`src/bundle.py:421-430`).
+    - Deduplicate directive shell-template extraction across `_extract_directive_shell_template()` (`src/bundle.py:211-237`), `_static_inspect_root_trust_ast()` (`src/bundle.py:768-799`), and `exec_nodes()` (`src/bundle.py:1021-1164`) so all three share `_extract_directive_shell_template()`.
+- Acceptance criteria:
+  - `context --list` and `context -v` emit grammatical, accurate branch conditions for nested `if`/`elif`/`else` blocks, and `_cond_is_invariant()` classifies `elif` branches after non-invariant `if` conditions as Layer 2.
+  - `collect_directive_items()` handles only `"rule"` directives, `_load_trusted_store()` reads only the flat `{path: sha256}` schema, and shell-template extraction is defined in one canonical helper.
+  - `python3 build.py && python3 build.py --check` and `python3 -m unittest discover -s tests` pass cleanly.
+
 # ✅ [DONE] B6: Clean up Tier 3 protocol header examples, piped Bundle-Workdir error text, and dead helper code — *2026-12-15, Verified Tier 3 protocol header cleanup, empty piped Bundle-Workdir diagnostic, and dead code/import removal*
 
 - Bump: `PATCH`
