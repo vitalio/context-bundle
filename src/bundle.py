@@ -1189,7 +1189,7 @@ def _parse_spec_pass(
                     entries.append(("directive", single_line, cond_expr, list(cur_chain)))
             elif line == "bundle" or line.startswith("bundle "):
                 parts = shlex.split(line)
-                target, _excls, vmap = _parse_directive_tokens(parts[1:], prog)
+                target, vmap = _parse_directive_tokens(parts[1:], prog)
                 lookup_target = _qualify_nested_target(target, eff_spec_dir, cur_bdir, default_pkg, pkg_dir, prog, kind="bundle")
                 canonical_bundle, inc_text, child_pkg, child_pkg_dir, child_bdir = _resolve_bundle_context(
                     lookup_target,
@@ -1845,7 +1845,7 @@ def _assemble_bundle(
         if kind == "directive":
             parts = shlex.split(val)
             d_kind = parts[0]
-            target, excls, vmap = _parse_directive_tokens(parts[1:], prog)
+            target, vmap = _parse_directive_tokens(parts[1:], prog)
             base_trace = f"if {cond_expr} {d_kind} {target}" if cond_expr else f"{d_kind} {target}"
             trace_chain = [b for b in entry_chain if b != SPEC_FILE_NAME]
             trace_prefix = [*(f"bundle {b}" for b in trace_chain), base_trace]
@@ -1854,7 +1854,6 @@ def _assemble_bundle(
                 collect_directive_items(
                     d_kind,
                     target,
-                    excludes=excls,
                     cli_vars=merged_vmap,
                     work_dir=spec_dir,
                     refresh=refresh,
@@ -2097,7 +2096,6 @@ def _stdin_is_fifo() -> bool:
 
 def cmd_bundle(
     argv: list[str],
-    bundle_target: str | None = None,
     raw_argv: list[str] | None = None,
 ) -> int:
     prog = prog_name()
@@ -2109,7 +2107,7 @@ def cmd_bundle(
     verbose = False
     plain = env_plain()
     spec_path: Path | None = None
-    bundle_targets: list[str] = [bundle_target] if bundle_target is not None else []
+    bundle_targets: list[str] = []
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -2178,7 +2176,7 @@ def cmd_bundle(
 
     if work_dir is None and piped_workdir is not None:
         if not piped_workdir:
-            sys.stderr.write(f"{prog}: empty Workdir in piped input\n")
+            sys.stderr.write(f"{prog}: empty Bundle-Workdir in piped input\n")
             return 2
         work_dir = Path(piped_workdir).expanduser()
 

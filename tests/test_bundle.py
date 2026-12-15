@@ -607,6 +607,8 @@ class TestBundle(AgentsBundleTestCase):
                 )
                 self.assertNotEqual(r_err.returncode, 0, msg=f"stdout:\n{r_err.stdout}\nstderr:\n{r_err.stderr}")
                 self.assertTrue(r_err.stderr.strip(), msg="expected error message on stderr")
+                if label == "empty_piped":
+                    self.assertEqual(r_err.stderr, "context: empty Bundle-Workdir in piped input\n")
 
     def test_empty_piped_fifo_fails_fast_but_devnull_is_allowed(self):
         proj = self.tmp / "empty_pipe_proj"

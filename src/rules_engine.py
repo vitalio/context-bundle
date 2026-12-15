@@ -66,14 +66,6 @@ def builtin_vars(
     }
 
 
-def default_vars(
-    work_dir: Path | None = None,
-    piped: bool = False,
-    spec_dir: Path | None = None,
-) -> dict[str, str]:
-    return builtin_vars(work_dir=work_dir, piped=piped, spec_dir=spec_dir)
-
-
 def env_vars(prog: str | None = None) -> dict[str, str]:
     raw = os.environ.get("CONTEXT_BUNDLE_VARS", "").strip()
     if not raw:
@@ -587,13 +579,13 @@ def _parse_rule_directive_tokens(
     return targets, vars_map
 
 
-def _parse_directive_tokens(tokens: list[str], prog: str) -> tuple[str, list[str], dict[str, str]]:
+def _parse_directive_tokens(tokens: list[str], prog: str) -> tuple[str, dict[str, str]]:
     if not tokens:
         raise SystemExit(f"{prog}: missing target in bundle/rule directive")
     targets, vars_map = _parse_rule_directive_tokens(tokens, prog)
     if len(targets) > 1:
         raise SystemExit(f"{prog}: unexpected argument {targets[1]!r} after target {targets[0]!r}")
-    return targets[0], [], vars_map
+    return targets[0], vars_map
 
 
 def _load_package_from_dir(
@@ -1265,24 +1257,9 @@ def resolve_bundle_source(
     return canonical_id, body
 
 
-def resolve_bundle_text(
-    target_spec: str,
-    work_dir: Path | None = None,
-    refresh: bool = False,
-    default_pkg: str | None = None,
-) -> str:
-    return resolve_bundle_source(
-        target_spec,
-        work_dir=work_dir,
-        refresh=refresh,
-        default_pkg=default_pkg,
-    )[1]
-
-
 def collect_directive_items(
     kind: str,
     target_spec: str,
-    excludes: list[str] | None = None,
     cli_vars: dict[str, str] | None = None,
     work_dir: Path | None = None,
     refresh: bool = False,
@@ -1301,8 +1278,6 @@ def collect_directive_items(
     prog = prog_name()
     if kind not in ("bundle", "rule"):
         raise SystemExit(f"{prog}: directive kind must be 'bundle' or 'rule' (got {kind!r})")
-    if excludes:
-        raise SystemExit(f"{prog}: excludes are not supported: {excludes[0]!r}")
 
     effective_vars = {**builtin_vars(work_dir, piped=piped), **(cli_vars or {})}
     raw_target_spec = target_spec
@@ -1419,7 +1394,7 @@ def collect_directive_items(
                         upstream_rules=upstream_rules,
                     )
                 else:
-                    s_tgt, _ex, sub_vars = _parse_directive_tokens(parts[1:], prog)
+                    s_tgt, sub_vars = _parse_directive_tokens(parts[1:], prog)
                     sub_targets = [s_tgt]
                 merged_vars = {
                     **local_vars,
@@ -1685,7 +1660,6 @@ def format_collected_rules(
 def render_directive(
     kind: str,
     target_spec: str,
-    excludes: list[str] | None = None,
     cli_vars: dict[str, str] | None = None,
     work_dir: Path | None = None,
     refresh: bool = False,
@@ -1695,7 +1669,6 @@ def render_directive(
     items = collect_directive_items(
         kind,
         target_spec,
-        excludes=excludes,
         cli_vars=cli_vars,
         work_dir=work_dir,
         refresh=refresh,

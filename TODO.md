@@ -1,4 +1,4 @@
-# 🎯 [NEXT] B6: Clean up Tier 3 protocol header examples, piped Bundle-Workdir error text, and dead helper code
+# 🔎 [REVIEW] B6: Clean up Tier 3 protocol header examples, piped Bundle-Workdir error text, and dead helper code — *Cleaned up Tier 3 protocol header examples, aligned empty piped Bundle-Workdir diagnostic, and removed unused helpers and parameters*
 
 - Bump: `PATCH`
 - Clean up Tier 3 context header examples in protocol documentation, align the empty piped `Bundle-Workdir` error diagnostic, and remove unused helper functions, constants, and dead parameters across `docs/protocol.md`, `README.md`, `src/header.py`, `src/bundle.py`, `src/rules_engine.py`, and `tests/`:

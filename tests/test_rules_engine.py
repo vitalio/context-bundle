@@ -898,7 +898,6 @@ class TestRulesEngine(AgentsBundleTestCase):
         sub_dir.mkdir()
         bvars = mod.builtin_vars(sub_dir, piped=True, spec_dir=self.tmp)
         self.assertEqual(set(bvars.keys()), {".os", ".vcs", ".piped", ".workdir", ".dir"})
-        self.assertEqual(mod.default_vars(sub_dir, piped=True, spec_dir=self.tmp), bvars)
         self.assertEqual(bvars[".workdir"], str(sub_dir.resolve()))
         self.assertEqual(bvars[".dir"], str(self.tmp.resolve()))
         self.assertEqual(bvars[".piped"], "1")

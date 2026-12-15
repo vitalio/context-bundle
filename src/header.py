@@ -34,7 +34,6 @@ EMBEDDED_RULE_NAME = "context"
 EMBEDDED_RULE_ID = "vitalio/context-bundle:context"
 EMBEDDED_RULE_BUNDLE = ""
 EMBEDDED_BUNDLE_RULE_NAME = "bundle"
-EMBEDDED_BUNDLE_RULE_ID = "vitalio/context-bundle:bundle"
 PROTOCOL_VERSION = "1"
 RULES_HEADER = "===== Rules ====="
 PROMPT_HEADER = "===== Prompt ====="
@@ -210,7 +209,7 @@ HELP_SECTIONS = (
                 "Piped stdin with Bundle-Boundary is unpacked: Bundle-Workdir sets the initial "
                 "working directory; Output-only Tier 2 Bundle-* headers on stdin are ignored "
                 "with a warning; Bundle-Name: <producer> namespaces all non-Bundle-* headers "
-                "(including Workdir:) as <owner>.<repo>.<key> and unambiguous <repo>.<key> "
+                "as <owner>.<repo>.<key> and unambiguous <repo>.<key> "
                 "(rejecting duplicate producers and malformed protocol preambles); upstream "
                 "fragments are merged and Bundle-Command is chained with ' | '",
             ),

@@ -34,7 +34,6 @@ EMBEDDED_RULE_NAME = "context"
 EMBEDDED_RULE_ID = "vitalio/context-bundle:context"
 EMBEDDED_RULE_BUNDLE = '# Description: Declarative .context.bundle and .bundle directive language reference\n- Declarative `.context.bundle` & `.bundle` directive reference (`{{cmd:context}}`):\n  - Evaluation & comment stripping: blank lines and `#` comments are ignored;\n    root `workdir` / `header bundle-workdir` and exported session variables\n    resolve in Pass 1 (pre-pass) before content collection in Pass 2; `file`\n    and `cmd` fragments assemble in exact top-down declaration order.\n  - `bundle <owner>/<repo>[@<ref>][:<name|path>] [k=v ...]` (or `./path`,\n    `../path`, or `http(s)://` / `file://` URL): include a composite bundle\n    from `agents/` (`<repo>.bundle` or `default.bundle` for `<owner>/<repo>`,\n    `<domain>.bundle`, `<domain>/<domain>.bundle`, or `<domain>/default.bundle`\n    for `:<domain>`, or an explicit package-relative path). Relative targets\n    inside a URL bundle resolve against the parent bundle\'s base URL directory;\n    circular references fail fast.\n  - `rule <owner>/<repo>[@<ref>][:<name|path>...] [k=v ...]` (or `./path`,\n    `../path`, `<skill_dir>`, or URL): include one or more atomic `.md` rules\n    or `SKILL.md` files from `agents/` or `skills/` (`<repo>.md`, `default.md`,\n    or the sole rule in `agents/*.md` for package shorthand; comma-separated\n    `<pkg>:<r1>,<r2>` or space-separated `<pkg>:<r1> <r2>` sharing `<pkg>`;\n    strips leading `# Description:` or YAML `--- ... ---` frontmatter and\n    renders `{{var}}` / `{{var:default}}` placeholders).\n  - `file <path|glob|slice...>` or `file $(<cmd>)`: include space-separated\n    repository files, globs (`*`, `?`, `[`, `**`), 1-based inclusive line\n    slices (`path:START-END` or `path:LINE`), or command output. All `file`\n    directives in `.bundle` specs are confined to `.workdir` (rejecting paths,\n    globs, or symlinks outside the repository), and overlapping or whole-file\n    spans merge at first occurrence.\n  - `cmd <shell command>`: execute a command in `.workdir` and include its\n    output (`===== $ <cmd> =====`). Every `cmd`, `let <k>=$(<cmd>)`,\n    `file $(<cmd>)`, and root `header` across the root spec and any child or\n    external bundle requires a trusted `(realpath, sha256)` command-tree digest\n    via `{{cmd:context}} --trust`.\n  - `prompt <text>`: append text to the `===== Prompt =====` section.\n  - `let <name>=<value>` or `let <name>=$(<cmd>)`: set or rebind a lexically\n    scoped bundle-local variable. `inherited_vars` (from CLI `k=v`,\n    `CONTEXT_BUNDLE_VARS`, upstream pipe, parent bundle, or earlier sibling\n    `export`) are frozen on bundle entry and take precedence; any local\n    `<name> not in inherited_vars` can be rebound top-to-bottom within the\n    same bundle without leaking to parent/sibling bundles or output headers.\n  - `export <name...>`: promote variables to session scope in Pass 1 and emit\n    non-empty values as single-line `Title-Kebab-Case` context headers in the\n    output preamble. Exporting reserved `Bundle-*` headers or leading-dot\n    `.var` builtins is rejected.\n  - Root-only directives (valid only in root `.context.bundle`):\n    - `workdir <path>` (at most once; syntactic sugar for\n      `header bundle-workdir <path>`): resolve `<path>` relative to `.dir`,\n      switch `.workdir` (`wdir`) in Pass 1, and recompute `.vcs`.\n    - `mount <path...>` (repeatable; syntactic sugar for\n      `header bundle-mount <path...>`): resolve existing files or directories\n      relative to `.dir`, deduplicate in declaration order, and emit\n      `Bundle-Mount: <abs_1>, <abs_2>, ...`.\n    - `header <Key>[:] <Value>` (requires `{{cmd:context}} --trust`): set a\n      Tier 2 root system header (`Bundle-Workdir`, `Bundle-Mount`,\n      `Bundle-Pre-Run`, `Bundle-Post-Run`) or a Tier 3 context header\n      (overriding any `export` of the same normalized key), collapsing\n      `\\r`/`\\n`/`\\0` into single spaces. Reserved Tier 1 transport headers\n      (`Bundle-Protocol`, `Bundle-Boundary`, `Bundle-Name`, `Bundle-Command`)\n      and `header` directives in child/external bundles are ignored with a\n      warning on `stderr`.\n  - `if <cond>` / `elif <cond>` (or `else if <cond>`) / `else`: guard 4-space\n    indented blocks (no trailing `:`, no `endif`). Condition grammar:\n    - Unary predicates: `<key>` (non-empty) and `!<key>` (empty/unset); empty\n      `<key>=` and `<key>!=` comparisons are rejected.\n    - Value alternatives: `<key>=<v1>|<v2>` (`in`) and `<key>!=<v1>|<v2>`\n      (`not in`) using `|` as the sole separator (comma `,` in condition values\n      is rejected), with `{{var:default}}` interpolation per option.\n    - Boolean operators: explicit `and` and `or` (`and` binds tighter than\n      `or`; adjacent predicates without `and`/`or` are rejected).\n  - Read-only `.var` builtins & producer namespaces: `.os` (`linux`, `macos`),\n    `.vcs` (`git`, `cvs`, `""`), `.piped` (`"1"` when `stdin` has prompt text,\n    else `""`), `.workdir` (resolved target working directory), and `.dir`\n    (resolved root `.context.bundle` directory). Piped `stdin` preambles with\n    `Bundle-Name: <owner>/<repo>` namespace every non-`Bundle-*` header under\n    `<owner>.<repo>.<key>` and unambiguous `<repo>.<key>`.\n'
 EMBEDDED_BUNDLE_RULE_NAME = "bundle"
-EMBEDDED_BUNDLE_RULE_ID = "vitalio/context-bundle:bundle"
 PROTOCOL_VERSION = "1"
 RULES_HEADER = "===== Rules ====="
 PROMPT_HEADER = "===== Prompt ====="
@@ -210,7 +209,7 @@ HELP_SECTIONS = (
                 "Piped stdin with Bundle-Boundary is unpacked: Bundle-Workdir sets the initial "
                 "working directory; Output-only Tier 2 Bundle-* headers on stdin are ignored "
                 "with a warning; Bundle-Name: <producer> namespaces all non-Bundle-* headers "
-                "(including Workdir:) as <owner>.<repo>.<key> and unambiguous <repo>.<key> "
+                "as <owner>.<repo>.<key> and unambiguous <repo>.<key> "
                 "(rejecting duplicate producers and malformed protocol preambles); upstream "
                 "fragments are merged and Bundle-Command is chained with ' | '",
             ),
@@ -942,14 +941,6 @@ def builtin_vars(
     }
 
 
-def default_vars(
-    work_dir: Path | None = None,
-    piped: bool = False,
-    spec_dir: Path | None = None,
-) -> dict[str, str]:
-    return builtin_vars(work_dir=work_dir, piped=piped, spec_dir=spec_dir)
-
-
 def env_vars(prog: str | None = None) -> dict[str, str]:
     raw = os.environ.get("CONTEXT_BUNDLE_VARS", "").strip()
     if not raw:
@@ -1463,13 +1454,13 @@ def _parse_rule_directive_tokens(
     return targets, vars_map
 
 
-def _parse_directive_tokens(tokens: list[str], prog: str) -> tuple[str, list[str], dict[str, str]]:
+def _parse_directive_tokens(tokens: list[str], prog: str) -> tuple[str, dict[str, str]]:
     if not tokens:
         raise SystemExit(f"{prog}: missing target in bundle/rule directive")
     targets, vars_map = _parse_rule_directive_tokens(tokens, prog)
     if len(targets) > 1:
         raise SystemExit(f"{prog}: unexpected argument {targets[1]!r} after target {targets[0]!r}")
-    return targets[0], [], vars_map
+    return targets[0], vars_map
 
 
 def _load_package_from_dir(
@@ -2141,24 +2132,9 @@ def resolve_bundle_source(
     return canonical_id, body
 
 
-def resolve_bundle_text(
-    target_spec: str,
-    work_dir: Path | None = None,
-    refresh: bool = False,
-    default_pkg: str | None = None,
-) -> str:
-    return resolve_bundle_source(
-        target_spec,
-        work_dir=work_dir,
-        refresh=refresh,
-        default_pkg=default_pkg,
-    )[1]
-
-
 def collect_directive_items(
     kind: str,
     target_spec: str,
-    excludes: list[str] | None = None,
     cli_vars: dict[str, str] | None = None,
     work_dir: Path | None = None,
     refresh: bool = False,
@@ -2177,8 +2153,6 @@ def collect_directive_items(
     prog = prog_name()
     if kind not in ("bundle", "rule"):
         raise SystemExit(f"{prog}: directive kind must be 'bundle' or 'rule' (got {kind!r})")
-    if excludes:
-        raise SystemExit(f"{prog}: excludes are not supported: {excludes[0]!r}")
 
     effective_vars = {**builtin_vars(work_dir, piped=piped), **(cli_vars or {})}
     raw_target_spec = target_spec
@@ -2295,7 +2269,7 @@ def collect_directive_items(
                         upstream_rules=upstream_rules,
                     )
                 else:
-                    s_tgt, _ex, sub_vars = _parse_directive_tokens(parts[1:], prog)
+                    s_tgt, sub_vars = _parse_directive_tokens(parts[1:], prog)
                     sub_targets = [s_tgt]
                 merged_vars = {
                     **local_vars,
@@ -2561,7 +2535,6 @@ def format_collected_rules(
 def render_directive(
     kind: str,
     target_spec: str,
-    excludes: list[str] | None = None,
     cli_vars: dict[str, str] | None = None,
     work_dir: Path | None = None,
     refresh: bool = False,
@@ -2571,7 +2544,6 @@ def render_directive(
     items = collect_directive_items(
         kind,
         target_spec,
-        excludes=excludes,
         cli_vars=cli_vars,
         work_dir=work_dir,
         refresh=refresh,
@@ -4571,7 +4543,7 @@ def _parse_spec_pass(
                     entries.append(("directive", single_line, cond_expr, list(cur_chain)))
             elif line == "bundle" or line.startswith("bundle "):
                 parts = shlex.split(line)
-                target, _excls, vmap = _parse_directive_tokens(parts[1:], prog)
+                target, vmap = _parse_directive_tokens(parts[1:], prog)
                 lookup_target = _qualify_nested_target(target, eff_spec_dir, cur_bdir, default_pkg, pkg_dir, prog, kind="bundle")
                 canonical_bundle, inc_text, child_pkg, child_pkg_dir, child_bdir = _resolve_bundle_context(
                     lookup_target,
@@ -5227,7 +5199,7 @@ def _assemble_bundle(
         if kind == "directive":
             parts = shlex.split(val)
             d_kind = parts[0]
-            target, excls, vmap = _parse_directive_tokens(parts[1:], prog)
+            target, vmap = _parse_directive_tokens(parts[1:], prog)
             base_trace = f"if {cond_expr} {d_kind} {target}" if cond_expr else f"{d_kind} {target}"
             trace_chain = [b for b in entry_chain if b != SPEC_FILE_NAME]
             trace_prefix = [*(f"bundle {b}" for b in trace_chain), base_trace]
@@ -5236,7 +5208,6 @@ def _assemble_bundle(
                 collect_directive_items(
                     d_kind,
                     target,
-                    excludes=excls,
                     cli_vars=merged_vmap,
                     work_dir=spec_dir,
                     refresh=refresh,
@@ -5479,7 +5450,6 @@ def _stdin_is_fifo() -> bool:
 
 def cmd_bundle(
     argv: list[str],
-    bundle_target: str | None = None,
     raw_argv: list[str] | None = None,
 ) -> int:
     prog = prog_name()
@@ -5491,7 +5461,7 @@ def cmd_bundle(
     verbose = False
     plain = env_plain()
     spec_path: Path | None = None
-    bundle_targets: list[str] = [bundle_target] if bundle_target is not None else []
+    bundle_targets: list[str] = []
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -5560,7 +5530,7 @@ def cmd_bundle(
 
     if work_dir is None and piped_workdir is not None:
         if not piped_workdir:
-            sys.stderr.write(f"{prog}: empty Workdir in piped input\n")
+            sys.stderr.write(f"{prog}: empty Bundle-Workdir in piped input\n")
             return 2
         work_dir = Path(piped_workdir).expanduser()
 
