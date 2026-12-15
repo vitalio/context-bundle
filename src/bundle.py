@@ -49,9 +49,11 @@ from src.rules_engine import (
     _resolve_relative_url_target,
     builtin_vars,
     collect_directive_items,
+    conjoin_if_conditions,
     env_vars,
     eval_if_condition,
     format_collected_rules,
+    negate_if_condition,
     parse_bundle_ast,
     set_package_overlay,
     wrap_bundle_fragment,
@@ -208,32 +210,45 @@ def _has_unsafe_shell_syntax(cmd_str: str) -> bool:
     return in_single or in_double or escaped
 
 
-def _extract_directive_shell_template(raw_line: str) -> str | None:
+def _extract_subshell_command(expr: str) -> str | None:
+    s = expr.strip()
+    if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
+        return s[2:-1].strip()
+    return None
+
+
+def _extract_directive_shell_template(raw_line: str) -> tuple[str, str, str, str] | None:
     stripped = raw_line.strip()
     if stripped.startswith("cmd "):
         cmd_str = stripped[4:].strip()
         if cmd_str:
-            return f"cmd {cmd_str}"
+            return ("cmd", cmd_str, f"cmd {cmd_str}", f"command {cmd_str!r}")
     elif stripped.startswith("let "):
         assign = stripped[4:].strip()
         if "=" in assign:
             k, v_expr = assign.split("=", 1)
-            k_clean = k.strip()
-            s = v_expr.strip()
-            if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
-                cmd_str = s[2:-1].strip()
-                if cmd_str:
-                    return f"let {k_clean}=$({cmd_str})"
-    elif stripped.startswith("file "):
-        inc_expr = stripped[5:].strip()
-        if inc_expr.startswith("$(") and inc_expr.endswith(")") and len(inc_expr) >= 3:
-            cmd_str = inc_expr[2:-1].strip()
+            cmd_str = _extract_subshell_command(v_expr)
             if cmd_str:
-                return f"file $({cmd_str})"
+                k_clean = k.strip()
+                return (
+                    "let",
+                    cmd_str,
+                    f"let {k_clean}=$({cmd_str})",
+                    f"command substitution '$({cmd_str})'",
+                )
+    elif stripped.startswith("file "):
+        cmd_str = _extract_subshell_command(stripped[5:])
+        if cmd_str:
+            return (
+                "file",
+                cmd_str,
+                f"file $({cmd_str})",
+                f"command substitution '$({cmd_str})'",
+            )
     elif stripped == "header" or stripped.startswith("header "):
         rest = stripped[len("header") :].strip()
         if rest:
-            return f"header {rest}"
+            return ("header", rest, f"header {rest}", f"'header {rest}'")
     return None
 
 
@@ -271,9 +286,10 @@ def _collect_spec_trust_tree(
                 continue
             if stripped == "else" or stripped.startswith(("if ", "else if ", "elif ")):
                 continue
-            directive_tmpl = _extract_directive_shell_template(stripped)
-            if directive_tmpl is not None:
-                if directive_tmpl.startswith("header ") and (in_child or is_external):
+            shell_info = _extract_directive_shell_template(stripped)
+            if shell_info is not None:
+                d_kind, _inner, directive_tmpl, _reason = shell_info
+                if d_kind == "header" and (in_child or is_external):
                     continue
                 if is_external:
                     qualified_tmpl = f"{bundle_label}\0{directive_tmpl}"
@@ -418,16 +434,7 @@ def _load_trusted_store() -> dict[str, str]:
         return {}
     if not isinstance(raw, dict):
         return {}
-    entries_src = raw.get("trusted") if isinstance(raw.get("trusted"), dict) else raw
-    out: dict[str, str] = {}
-    for k, v in entries_src.items():
-        if not isinstance(k, str):
-            continue
-        if isinstance(v, str) and v:
-            out[k] = v
-        elif isinstance(v, dict) and isinstance(v.get("sha256"), str):
-            out[k] = str(v["sha256"])
-    return out
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v}
 
 
 def _save_trusted_store(store: dict[str, str]) -> Path:
@@ -655,8 +662,8 @@ def _eval_dynamic_expr(
     tty_path: str | Path = "/dev/tty",
 ) -> str:
     s = expr.strip()
-    if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
-        cmd = s[2:-1].strip()
+    cmd = _extract_subshell_command(s)
+    if cmd is not None:
         if not cmd:
             return ""
         cache_key = (scope_key, cmd)
@@ -765,38 +772,19 @@ def _static_inspect_root_trust_ast(
                 continue
             raw_line = str(payload)
             line = _render_rule_vars(raw_line, sim_vars).strip()
-            if line.startswith("cmd "):
-                cmd_str = line[4:].strip()
-                if cmd_str:
-                    _ensure_root_spec_trusted(spec_file, trust_state, f"command {cmd_str!r}{origin_suffix}", prog)
+            shell_info = _extract_directive_shell_template(line)
+            if shell_info is not None:
+                d_kind, _inner, _tmpl, reason = shell_info
+                if d_kind != "header" or (not in_child_bundle and not is_external):
+                    _ensure_root_spec_trusted(spec_file, trust_state, f"{reason}{origin_suffix}", prog)
             elif line.startswith("let "):
                 assign = line[4:].strip()
                 if "=" in assign:
                     k, v_expr = assign.split("=", 1)
                     k_clean = k.strip()
                     s = v_expr.strip()
-                    if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
-                        cmd_str = s[2:-1].strip()
-                        if cmd_str:
-                            _ensure_root_spec_trusted(
-                                spec_file, trust_state, f"command substitution '$({cmd_str})'{origin_suffix}", prog
-                            )
-                    elif k_clean not in frozen_inherited and s:
+                    if _extract_subshell_command(s) is None and k_clean not in frozen_inherited and s:
                         sim_vars[k_clean] = s
-            elif line.startswith("file "):
-                inc_expr = line[5:].strip()
-                if inc_expr.startswith("$(") and inc_expr.endswith(")") and len(inc_expr) >= 3:
-                    cmd_str = inc_expr[2:-1].strip()
-                    if cmd_str:
-                        _ensure_root_spec_trusted(
-                            spec_file, trust_state, f"command substitution '$({cmd_str})'{origin_suffix}", prog
-                        )
-            elif (line == "header" or line.startswith("header ")) and not in_child_bundle and not is_external:
-                rest = line[len("header") :].strip()
-                if rest:
-                    _ensure_root_spec_trusted(
-                        spec_file, trust_state, f"'header {rest}'{origin_suffix}", prog
-                    )
 
     walk(nodes)
 
@@ -986,21 +974,23 @@ def _parse_spec_pass(
         nonlocal cur_wdir, seen_workdir_in_pass
         for n_kind, payload in nodes:
             if n_kind == "if_chain":
-                prior_conds: list[str] = []
-                for b_cond, b_trace, b_body in payload:  # type: ignore[misc]
+                negated_priors: list[str] = []
+                for b_cond, _b_trace, b_body in payload:  # type: ignore[misc]
                     if b_cond is None or eval_if_condition(b_cond, bvars, prog):
-                        branch_conds = [*prior_conds, *([b_cond] if b_cond is not None else [])]
-                        branch_comb = " and ".join(branch_conds) or "else"
-                        exec_nodes(b_body, [*cond_stack, branch_comb if b_cond is None else b_trace])
+                        branch_comb = conjoin_if_conditions(
+                            [*negated_priors, *([b_cond] if b_cond is not None else [])],
+                            prog,
+                        )
+                        exec_nodes(b_body, [*cond_stack, branch_comb] if branch_comb else cond_stack)
                         break
-                    if b_cond is not None:
-                        prior_conds.append(b_cond)
+                    negated_priors.append(negate_if_condition(b_cond, prog))
                 continue
             raw_line = str(payload)
-            cond_expr = " and ".join(c for c in cond_stack if c and c != "else") or None
+            cond_expr = conjoin_if_conditions(cond_stack, prog) or None
             line = _render_rule_vars(raw_line, bvars).strip()
             if not line:
                 continue
+            shell_info = _extract_directive_shell_template(line)
             if line == "let" or line.startswith("let "):
                 assign = line[len("let") :].strip()
                 if "=" not in assign:
@@ -1017,13 +1007,10 @@ def _parse_spec_pass(
                 if not VAR_NAME_RE.fullmatch(k_clean):
                     raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in {line!r}")
                 if k_clean not in inherited_vars:
-                    s_expr = v_expr.strip()
-                    if s_expr.startswith("$(") and s_expr.endswith(")") and len(s_expr) >= 3:
-                        inner_cmd = s_expr[2:-1].strip()
-                        if inner_cmd:
-                            _ensure_root_spec_trusted(
-                                root_spec_file, trust_state, f"command substitution '$({inner_cmd})'{origin_s}", prog
-                            )
+                    if shell_info is not None:
+                        _ensure_root_spec_trusted(
+                            root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                        )
                     val = _eval_dynamic_expr(
                         v_expr,
                         work_dir=cur_wdir,
@@ -1087,7 +1074,10 @@ def _parse_spec_pass(
                             f"(only allowed in root {SPEC_FILE_NAME})"
                         )
                     continue
-                _ensure_root_spec_trusted(root_spec_file, trust_state, f"'{line}'{origin_s}", prog)
+                if shell_info is not None:
+                    _ensure_root_spec_trusted(
+                        root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                    )
                 hdr_key, hdr_val = _parse_header_directive(line, bundle_label, prog)
                 if hdr_key in _RESERVED_TRANSPORT_HEADERS:
                     if not prepass_only:
@@ -1137,13 +1127,11 @@ def _parse_spec_pass(
                 inc_expr = line[len("file") :].strip()
                 if not inc_expr:
                     continue
-                is_dyn = inc_expr.startswith("$(") and inc_expr.endswith(")") and len(inc_expr) >= 3
-                if is_dyn:
-                    inner_cmd = inc_expr[2:-1].strip()
-                    if inner_cmd:
-                        _ensure_root_spec_trusted(
-                            root_spec_file, trust_state, f"command substitution '$({inner_cmd})'{origin_s}", prog
-                        )
+                is_dyn = shell_info is not None
+                if shell_info is not None:
+                    _ensure_root_spec_trusted(
+                        root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                    )
                 resolved_inc = _eval_dynamic_expr(
                     inc_expr,
                     work_dir=cur_wdir,
@@ -1159,11 +1147,12 @@ def _parse_spec_pass(
                     )
                     entries.append(("file", clean_item, cond_expr, list(cur_chain)))
             elif line == "cmd" or line.startswith("cmd "):
-                cmd_str = line[len("cmd") :].strip()
-                if cmd_str:
-                    _ensure_root_spec_trusted(root_spec_file, trust_state, f"command {cmd_str!r}{origin_s}", prog)
+                if shell_info is not None:
+                    _ensure_root_spec_trusted(
+                        root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                    )
                     if not prepass_only:
-                        entries.append(("cmd", cmd_str, cond_expr, list(cur_chain)))
+                        entries.append(("cmd", shell_info[1], cond_expr, list(cur_chain)))
             elif line == "rule" or line.startswith("rule "):
                 parts = shlex.split(line)
                 targets, vmap = _parse_rule_directive_tokens(
@@ -1237,7 +1226,7 @@ def _parse_spec_pass(
                     runtime_state=rt_state,
                     live_session_vars=live_sess,
                 ):
-                    comb_cond = " and ".join(c for c in (cond_expr, sub_cond) if c) or None
+                    comb_cond = conjoin_if_conditions([c for c in (cond_expr, sub_cond) if c], prog) or None
                     entries.append((sub_kind, sub_val, comb_cond, sub_chain))
                 cur_wdir = rt_state["wdir"]  # type: ignore[assignment]
                 for rk, rv in sub_resolved.items():

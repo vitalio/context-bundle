@@ -962,7 +962,7 @@ def env_vars(prog: str | None = None) -> dict[str, str]:
     return out
 
 
-def _split_cond_values(expected: str, tok: str, cond_expr: str, prog: str) -> set[str]:
+def _split_cond_values(expected: str, tok: str, cond_expr: str, prog: str) -> tuple[str, ...]:
     if "," in expected:
         raise SystemExit(
             f"{prog}: comma ',' is not supported in condition {tok!r} in 'if {cond_expr}'; "
@@ -974,10 +974,10 @@ def _split_cond_values(expected: str, tok: str, cond_expr: str, prog: str) -> se
             f"{prog}: empty value in condition {tok!r} in 'if {cond_expr}'; "
             f"use '|' between non-empty values"
         )
-    return set(parts)
+    return tuple(dict.fromkeys(parts))
 
 
-def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[str, str, set[str]]]]:
+def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[str, str, tuple[str, ...]]]]:
     s = cond_expr.strip()
     if s.endswith(":"):
         raise SystemExit(f"{prog}: trailing ':' is not allowed in condition {cond_expr!r}")
@@ -987,8 +987,8 @@ def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[st
         raise SystemExit(f"{prog}: invalid condition {cond_expr!r}: {exc}")
     if not tokens:
         raise SystemExit(f"{prog}: empty if condition")
-    clauses: list[list[tuple[str, str, set[str]]]] = []
-    cur_clause: list[tuple[str, str, set[str]]] = []
+    clauses: list[list[tuple[str, str, tuple[str, ...]]]] = []
+    cur_clause: list[tuple[str, str, tuple[str, ...]]] = []
     expect_pred = True
     last_op: str | None = None
     for tok in tokens:
@@ -1030,11 +1030,11 @@ def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[st
         elif tok.startswith("!"):
             k_clean = tok[1:].strip()
             op = "="
-            allowed = {""}
+            allowed = ("",)
         else:
             k_clean = tok.strip()
             op = "!="
-            allowed = {""}
+            allowed = ("",)
         if not VAR_NAME_RE.fullmatch(k_clean):
             raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in condition {cond_expr!r}")
         cur_clause.append((op, k_clean, allowed))
@@ -1048,8 +1048,70 @@ def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[st
     return clauses
 
 
-def _validate_if_condition_tokens(cond_expr: str, prog: str) -> list[tuple[str, str, set[str]]]:
+def _validate_if_condition_tokens(cond_expr: str, prog: str) -> list[tuple[str, str, tuple[str, ...]]]:
     return [pred for clause in _parse_if_condition_clauses(cond_expr, prog) for pred in clause]
+
+
+def _negate_if_predicate(
+    pred: tuple[str, str, tuple[str, ...]],
+) -> tuple[str, str, tuple[str, ...]]:
+    op, k, allowed = pred
+    return ("!=" if op == "=" else "=", k, allowed)
+
+
+def _format_if_predicate(op: str, k: str, allowed: tuple[str, ...]) -> str:
+    if allowed == ("",):
+        return f"!{k}" if op == "=" else k
+    joined = "|".join(allowed)
+    if any(ch.isspace() or ch in "\"'\\" for ch in joined):
+        return f"{k}{op}{shlex.quote(joined)}"
+    return f"{k}{op}{joined}"
+
+
+def negate_if_condition(cond_expr: str, prog: str | None = None) -> str:
+    p = prog or prog_name()
+    neg_clauses: list[list[str]] = [[]]
+    for clause in _parse_if_condition_clauses(cond_expr, p):
+        neg_preds = [_format_if_predicate(*_negate_if_predicate(pred)) for pred in clause]
+        neg_clauses = [
+            [*prefix, *([np] if np not in prefix else [])]
+            for prefix in neg_clauses
+            for np in neg_preds
+        ]
+    return " or ".join(" and ".join(c) for c in neg_clauses if c)
+
+
+def conjoin_if_conditions(conds: list[str], prog: str | None = None) -> str:
+    active = [c.strip() for c in conds if c and c.strip()]
+    if not active:
+        return ""
+    if len(active) == 1:
+        return active[0]
+    p = prog or prog_name()
+    parsed = [_parse_if_condition_clauses(c, p) for c in active]
+    if all(len(clauses) == 1 for clauses in parsed):
+        return " and ".join(active)
+    total_clauses = 1
+    for clauses in parsed:
+        total_clauses *= len(clauses)
+        if total_clauses > 64:
+            return " and ".join(active)
+    acc: list[list[str]] = [[]]
+    for clauses in parsed:
+        formatted_clauses = [
+            [_format_if_predicate(*pred) for pred in clause]
+            for clause in clauses
+        ]
+        next_acc: list[list[str]] = []
+        for prefix in acc:
+            for fc in formatted_clauses:
+                merged = list(prefix)
+                for tok in fc:
+                    if tok not in merged:
+                        merged.append(tok)
+                next_acc.append(merged)
+        acc = next_acc
+    return " or ".join(" and ".join(c) for c in acc if c)
 
 
 def eval_if_condition(cond_expr: str, vars_map: dict[str, str], prog: str | None = None) -> bool:
@@ -1189,15 +1251,27 @@ def strip_if_blocks_and_lines(raw_text: str, prog: str | None = None) -> list[tu
     p = prog or prog_name()
     out: list[tuple[str | None, str]] = []
 
-    def walk(nodes: list[tuple[str, object]], stack: list[str]) -> None:
+    def walk(nodes: list[tuple[str, object]], stack: list[tuple[str, str]]) -> None:
         for kind, payload in nodes:
             if kind == "line":
-                comb = " and ".join(c for c in stack if c) or None
+                if not stack:
+                    comb: str | None = None
+                elif len(stack) == 1:
+                    comb = stack[0][0]
+                else:
+                    comb = conjoin_if_conditions([eff for _lbl, eff in stack], p) or None
                 out.append((comb, str(payload)))
             elif kind == "if_chain":
-                for idx, (_cond, trace_c, body) in enumerate(payload):  # type: ignore[misc]
-                    label = trace_c if idx == 0 or trace_c == "else" else f"elif {trace_c}"
-                    walk(body, [*stack, label])
+                negated_priors: list[str] = []
+                for idx, (b_cond, trace_c, body) in enumerate(payload):  # type: ignore[misc]
+                    if b_cond is None:
+                        label = "else"
+                        eff_cond = conjoin_if_conditions(negated_priors, p)
+                    else:
+                        label = trace_c if idx == 0 else f"elif {trace_c}"
+                        eff_cond = conjoin_if_conditions([*negated_priors, b_cond], p)
+                        negated_priors.append(negate_if_condition(b_cond, p))
+                    walk(body, [*stack, (label, eff_cond)])
 
     walk(parse_bundle_ast(raw_text, p), [])
     return out
@@ -2127,7 +2201,6 @@ def collect_directive_items(
     trace_prefix: list[str] | None = None,
     piped: bool = False,
     chain: list[str] | None = None,
-    active_bundles: list[tuple[str, str]] | None = None,
     cond_expr: str | None = None,
     dynamic_vars: set[str] | None = None,
     rule_invariance: dict[str, bool] | None = None,
@@ -2136,179 +2209,14 @@ def collect_directive_items(
 ) -> list[tuple[str, str, str, list[str]]]:
     """Returns list of (rule_uid, provenance_comment, rendered_body, chain)."""
     prog = prog_name()
-    if kind not in ("bundle", "rule"):
-        raise SystemExit(f"{prog}: directive kind must be 'bundle' or 'rule' (got {kind!r})")
+    if kind != "rule":
+        raise SystemExit(f"{prog}: directive kind must be 'rule' (got {kind!r})")
 
     effective_vars = {**builtin_vars(work_dir, piped=piped), **(cli_vars or {})}
     raw_target_spec = target_spec
     target_spec = _render_rule_vars(target_spec, effective_vars)
     base_chain = list(chain) if chain else []
     cur_trace = list(trace_prefix or [f"{kind} {target_spec}"])
-
-    if kind == "bundle":
-        canonical_id, body_text, child_pkg, child_pkg_dir, child_bdir = _resolve_bundle_context(
-            target_spec,
-            work_dir=work_dir,
-            refresh=refresh,
-            default_pkg=default_pkg,
-            kind_label=kind,
-        )
-        pkg_id, item_name = _parse_target_spec(
-            target_spec,
-            default_pkg=default_pkg,
-            allow_repo_shorthand=True,
-            work_dir=work_dir,
-            refresh=refresh,
-            kind="bundle",
-        )
-        bundle_spec = (
-            target_spec
-            if (pkg_id in ("__file__", "__url__") or (_is_repo_shorthand_spec(target_spec.strip()) and pkg_id == target_spec.strip()))
-            else f"{pkg_id}:{item_name}"
-        )
-        next_bundles: list[tuple[str, str]] = list(active_bundles) if active_bundles else []
-        if any(cid == canonical_id for cid, _ in next_bundles):
-            cycle_path = " -> ".join([*(lbl for _, lbl in next_bundles), bundle_spec])
-            raise SystemExit(f"{prog}: circular bundle reference detected: {cycle_path}")
-        next_bundles = [*next_bundles, (canonical_id, bundle_spec)]
-        bundle_chain = [*base_chain, bundle_spec]
-        base_url = child_pkg if (pkg_id == "__url__" and child_pkg is not None) else None
-        sub_wdir = work_dir if child_pkg is not None else (child_bdir if child_bdir is not None else work_dir)
-        inherited_vars: set[str] = {k for k, v in (cli_vars or {}).items() if v != ""}
-        local_vars = dict(effective_vars)
-        items_out: list[tuple[str, str, str, list[str]]] = []
-
-        def exec_nodes(nodes: list[tuple[str, object]], cond_stack: list[str]) -> None:
-            for n_kind, payload in nodes:
-                if n_kind == "if_chain":
-                    prior_conds: list[str] = []
-                    for b_cond, b_trace, b_body in payload:  # type: ignore[misc]
-                        if b_cond is None or eval_if_condition(b_cond, local_vars, prog):
-                            branch_conds = [*prior_conds, *([b_cond] if b_cond is not None else [])]
-                            branch_comb = " and ".join(branch_conds) or "else"
-                            exec_nodes(b_body, [*cond_stack, branch_comb if b_cond is None else b_trace])
-                            break
-                        if b_cond is not None:
-                            prior_conds.append(b_cond)
-                    continue
-                raw_line = str(payload)
-                rendered_line = _render_rule_vars(raw_line, local_vars).strip()
-                if not rendered_line:
-                    continue
-                if rendered_line == "let" or rendered_line.startswith("let "):
-                    assign = rendered_line[len("let") :].strip()
-                    if "=" not in assign:
-                        raise SystemExit(f"{prog}: invalid let directive: {rendered_line!r}")
-                    k, v_expr = assign.split("=", 1)
-                    k_clean = k.strip()
-                    if k_clean.startswith("."):
-                        raise SystemExit(
-                            f"{prog}: invalid let directive: {rendered_line!r} "
-                            f"(leading-dot builtin variables are read-only)"
-                        )
-                    if not VAR_NAME_RE.fullmatch(k_clean):
-                        raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in {rendered_line!r}")
-                    if k_clean not in inherited_vars and v_expr.strip():
-                        local_vars[k_clean] = v_expr.strip()
-                    continue
-                if rendered_line == "export" or rendered_line.startswith("export "):
-                    exp_raw = rendered_line[len("export") :].strip()
-                    for tok in re.split(r"[\s,]+", exp_raw):
-                        if not tok:
-                            continue
-                        if tok.startswith("."):
-                            raise SystemExit(
-                                f"{prog}: invalid export {tok!r} "
-                                f"(leading-dot builtin variables are read-only)"
-                            )
-                        norm_tok = tok.lower().replace("-", "_")
-                        if norm_tok.startswith("bundle_"):
-                            raise SystemExit(
-                                f"{prog}: cannot export reserved 'Bundle-*' system header {tok!r}; "
-                                f"use 'header' in root {SPEC_FILE_NAME}"
-                            )
-                    continue
-                if rendered_line == "header" or rendered_line.startswith("header "):
-                    continue
-                if rendered_line in ("workdir", "mount") or rendered_line.startswith(("workdir ", "mount ")):
-                    kw = rendered_line.split()[0]
-                    raise SystemExit(
-                        f"{prog}: {kw!r} directive is only allowed in root {SPEC_FILE_NAME} "
-                        f"(found in {target_spec}): {rendered_line!r}"
-                    )
-                if rendered_line.startswith(("file ", "cmd ", "prompt ")):
-                    continue
-                parts = shlex.split(rendered_line)
-                if not parts or parts[0] not in ("bundle", "rule"):
-                    raise SystemExit(
-                        f"{prog}: invalid line in {kind} {target_spec!r}: {rendered_line!r}"
-                    )
-                sub_kind = parts[0]
-                if sub_kind == "rule":
-                    sub_targets, sub_vars = _parse_rule_directive_tokens(
-                        parts[1:],
-                        prog,
-                        default_pkg=child_pkg,
-                        work_dir=sub_wdir,
-                        refresh=refresh,
-                        upstream_rules=upstream_rules,
-                    )
-                else:
-                    s_tgt, sub_vars = _parse_directive_tokens(parts[1:], prog)
-                    sub_targets = [s_tgt]
-                merged_vars = {
-                    **local_vars,
-                    **sub_vars,
-                    **{k: v for k, v in (cli_vars or {}).items() if k in inherited_vars},
-                }
-                cond_s = " and ".join(c for c in cond_stack if c and c != "else")
-                full_cond = " and ".join(c for c in (cond_expr, cond_s) if c) or None
-                for sub_target in sub_targets:
-                    step_label = f"if {cond_s} {sub_kind} {sub_target}" if cond_s else f"{sub_kind} {sub_target}"
-                    if (
-                        base_url
-                        and not _is_url_spec(sub_target)
-                        and ":" not in sub_target
-                        and not sub_target.strip().startswith(("/", "~/"))
-                    ):
-                        qual_target = _resolve_relative_url_target(sub_target, base_url, kind=sub_kind)
-                    elif (
-                        child_pkg is not None
-                        and child_pkg_dir is not None
-                        and child_bdir is not None
-                        and _is_local_path_spec(sub_target)
-                        and not Path(sub_target).expanduser().is_absolute()
-                    ):
-                        resolved_sub = (child_bdir / sub_target).resolve()
-                        try:
-                            rel_sub = resolved_sub.relative_to(child_pkg_dir.resolve())
-                        except ValueError:
-                            raise SystemExit(f"{prog}: package path escapes package root: {sub_target}")
-                        qual_target = f"{child_pkg}:{rel_sub.as_posix()}"
-                    else:
-                        qual_target = sub_target
-                    items_out.extend(
-                        collect_directive_items(
-                            sub_kind,
-                            qual_target,
-                            cli_vars=merged_vars,
-                            work_dir=sub_wdir,
-                            refresh=refresh,
-                            default_pkg=child_pkg,
-                            trace_prefix=[*cur_trace, step_label],
-                            piped=piped,
-                            chain=bundle_chain,
-                            active_bundles=next_bundles,
-                            cond_expr=full_cond,
-                            dynamic_vars=dynamic_vars,
-                            rule_invariance=rule_invariance,
-                            upstream_rules=upstream_rules,
-                            claimed_upstream_rules=claimed_upstream_rules,
-                        )
-                    )
-
-        exec_nodes(parse_bundle_ast(body_text, prog), [])
-        return items_out
 
     eff_wdir = Path(effective_vars[".workdir"]) if effective_vars.get(".workdir") else None
     pkg_id, item_name = _parse_target_spec(
@@ -3531,32 +3439,45 @@ def _has_unsafe_shell_syntax(cmd_str: str) -> bool:
     return in_single or in_double or escaped
 
 
-def _extract_directive_shell_template(raw_line: str) -> str | None:
+def _extract_subshell_command(expr: str) -> str | None:
+    s = expr.strip()
+    if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
+        return s[2:-1].strip()
+    return None
+
+
+def _extract_directive_shell_template(raw_line: str) -> tuple[str, str, str, str] | None:
     stripped = raw_line.strip()
     if stripped.startswith("cmd "):
         cmd_str = stripped[4:].strip()
         if cmd_str:
-            return f"cmd {cmd_str}"
+            return ("cmd", cmd_str, f"cmd {cmd_str}", f"command {cmd_str!r}")
     elif stripped.startswith("let "):
         assign = stripped[4:].strip()
         if "=" in assign:
             k, v_expr = assign.split("=", 1)
-            k_clean = k.strip()
-            s = v_expr.strip()
-            if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
-                cmd_str = s[2:-1].strip()
-                if cmd_str:
-                    return f"let {k_clean}=$({cmd_str})"
-    elif stripped.startswith("file "):
-        inc_expr = stripped[5:].strip()
-        if inc_expr.startswith("$(") and inc_expr.endswith(")") and len(inc_expr) >= 3:
-            cmd_str = inc_expr[2:-1].strip()
+            cmd_str = _extract_subshell_command(v_expr)
             if cmd_str:
-                return f"file $({cmd_str})"
+                k_clean = k.strip()
+                return (
+                    "let",
+                    cmd_str,
+                    f"let {k_clean}=$({cmd_str})",
+                    f"command substitution '$({cmd_str})'",
+                )
+    elif stripped.startswith("file "):
+        cmd_str = _extract_subshell_command(stripped[5:])
+        if cmd_str:
+            return (
+                "file",
+                cmd_str,
+                f"file $({cmd_str})",
+                f"command substitution '$({cmd_str})'",
+            )
     elif stripped == "header" or stripped.startswith("header "):
         rest = stripped[len("header") :].strip()
         if rest:
-            return f"header {rest}"
+            return ("header", rest, f"header {rest}", f"'header {rest}'")
     return None
 
 
@@ -3594,9 +3515,10 @@ def _collect_spec_trust_tree(
                 continue
             if stripped == "else" or stripped.startswith(("if ", "else if ", "elif ")):
                 continue
-            directive_tmpl = _extract_directive_shell_template(stripped)
-            if directive_tmpl is not None:
-                if directive_tmpl.startswith("header ") and (in_child or is_external):
+            shell_info = _extract_directive_shell_template(stripped)
+            if shell_info is not None:
+                d_kind, _inner, directive_tmpl, _reason = shell_info
+                if d_kind == "header" and (in_child or is_external):
                     continue
                 if is_external:
                     qualified_tmpl = f"{bundle_label}\0{directive_tmpl}"
@@ -3741,16 +3663,7 @@ def _load_trusted_store() -> dict[str, str]:
         return {}
     if not isinstance(raw, dict):
         return {}
-    entries_src = raw.get("trusted") if isinstance(raw.get("trusted"), dict) else raw
-    out: dict[str, str] = {}
-    for k, v in entries_src.items():
-        if not isinstance(k, str):
-            continue
-        if isinstance(v, str) and v:
-            out[k] = v
-        elif isinstance(v, dict) and isinstance(v.get("sha256"), str):
-            out[k] = str(v["sha256"])
-    return out
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v}
 
 
 def _save_trusted_store(store: dict[str, str]) -> Path:
@@ -3978,8 +3891,8 @@ def _eval_dynamic_expr(
     tty_path: str | Path = "/dev/tty",
 ) -> str:
     s = expr.strip()
-    if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
-        cmd = s[2:-1].strip()
+    cmd = _extract_subshell_command(s)
+    if cmd is not None:
         if not cmd:
             return ""
         cache_key = (scope_key, cmd)
@@ -4088,38 +4001,19 @@ def _static_inspect_root_trust_ast(
                 continue
             raw_line = str(payload)
             line = _render_rule_vars(raw_line, sim_vars).strip()
-            if line.startswith("cmd "):
-                cmd_str = line[4:].strip()
-                if cmd_str:
-                    _ensure_root_spec_trusted(spec_file, trust_state, f"command {cmd_str!r}{origin_suffix}", prog)
+            shell_info = _extract_directive_shell_template(line)
+            if shell_info is not None:
+                d_kind, _inner, _tmpl, reason = shell_info
+                if d_kind != "header" or (not in_child_bundle and not is_external):
+                    _ensure_root_spec_trusted(spec_file, trust_state, f"{reason}{origin_suffix}", prog)
             elif line.startswith("let "):
                 assign = line[4:].strip()
                 if "=" in assign:
                     k, v_expr = assign.split("=", 1)
                     k_clean = k.strip()
                     s = v_expr.strip()
-                    if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
-                        cmd_str = s[2:-1].strip()
-                        if cmd_str:
-                            _ensure_root_spec_trusted(
-                                spec_file, trust_state, f"command substitution '$({cmd_str})'{origin_suffix}", prog
-                            )
-                    elif k_clean not in frozen_inherited and s:
+                    if _extract_subshell_command(s) is None and k_clean not in frozen_inherited and s:
                         sim_vars[k_clean] = s
-            elif line.startswith("file "):
-                inc_expr = line[5:].strip()
-                if inc_expr.startswith("$(") and inc_expr.endswith(")") and len(inc_expr) >= 3:
-                    cmd_str = inc_expr[2:-1].strip()
-                    if cmd_str:
-                        _ensure_root_spec_trusted(
-                            spec_file, trust_state, f"command substitution '$({cmd_str})'{origin_suffix}", prog
-                        )
-            elif (line == "header" or line.startswith("header ")) and not in_child_bundle and not is_external:
-                rest = line[len("header") :].strip()
-                if rest:
-                    _ensure_root_spec_trusted(
-                        spec_file, trust_state, f"'header {rest}'{origin_suffix}", prog
-                    )
 
     walk(nodes)
 
@@ -4309,21 +4203,23 @@ def _parse_spec_pass(
         nonlocal cur_wdir, seen_workdir_in_pass
         for n_kind, payload in nodes:
             if n_kind == "if_chain":
-                prior_conds: list[str] = []
-                for b_cond, b_trace, b_body in payload:  # type: ignore[misc]
+                negated_priors: list[str] = []
+                for b_cond, _b_trace, b_body in payload:  # type: ignore[misc]
                     if b_cond is None or eval_if_condition(b_cond, bvars, prog):
-                        branch_conds = [*prior_conds, *([b_cond] if b_cond is not None else [])]
-                        branch_comb = " and ".join(branch_conds) or "else"
-                        exec_nodes(b_body, [*cond_stack, branch_comb if b_cond is None else b_trace])
+                        branch_comb = conjoin_if_conditions(
+                            [*negated_priors, *([b_cond] if b_cond is not None else [])],
+                            prog,
+                        )
+                        exec_nodes(b_body, [*cond_stack, branch_comb] if branch_comb else cond_stack)
                         break
-                    if b_cond is not None:
-                        prior_conds.append(b_cond)
+                    negated_priors.append(negate_if_condition(b_cond, prog))
                 continue
             raw_line = str(payload)
-            cond_expr = " and ".join(c for c in cond_stack if c and c != "else") or None
+            cond_expr = conjoin_if_conditions(cond_stack, prog) or None
             line = _render_rule_vars(raw_line, bvars).strip()
             if not line:
                 continue
+            shell_info = _extract_directive_shell_template(line)
             if line == "let" or line.startswith("let "):
                 assign = line[len("let") :].strip()
                 if "=" not in assign:
@@ -4340,13 +4236,10 @@ def _parse_spec_pass(
                 if not VAR_NAME_RE.fullmatch(k_clean):
                     raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in {line!r}")
                 if k_clean not in inherited_vars:
-                    s_expr = v_expr.strip()
-                    if s_expr.startswith("$(") and s_expr.endswith(")") and len(s_expr) >= 3:
-                        inner_cmd = s_expr[2:-1].strip()
-                        if inner_cmd:
-                            _ensure_root_spec_trusted(
-                                root_spec_file, trust_state, f"command substitution '$({inner_cmd})'{origin_s}", prog
-                            )
+                    if shell_info is not None:
+                        _ensure_root_spec_trusted(
+                            root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                        )
                     val = _eval_dynamic_expr(
                         v_expr,
                         work_dir=cur_wdir,
@@ -4410,7 +4303,10 @@ def _parse_spec_pass(
                             f"(only allowed in root {SPEC_FILE_NAME})"
                         )
                     continue
-                _ensure_root_spec_trusted(root_spec_file, trust_state, f"'{line}'{origin_s}", prog)
+                if shell_info is not None:
+                    _ensure_root_spec_trusted(
+                        root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                    )
                 hdr_key, hdr_val = _parse_header_directive(line, bundle_label, prog)
                 if hdr_key in _RESERVED_TRANSPORT_HEADERS:
                     if not prepass_only:
@@ -4460,13 +4356,11 @@ def _parse_spec_pass(
                 inc_expr = line[len("file") :].strip()
                 if not inc_expr:
                     continue
-                is_dyn = inc_expr.startswith("$(") and inc_expr.endswith(")") and len(inc_expr) >= 3
-                if is_dyn:
-                    inner_cmd = inc_expr[2:-1].strip()
-                    if inner_cmd:
-                        _ensure_root_spec_trusted(
-                            root_spec_file, trust_state, f"command substitution '$({inner_cmd})'{origin_s}", prog
-                        )
+                is_dyn = shell_info is not None
+                if shell_info is not None:
+                    _ensure_root_spec_trusted(
+                        root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                    )
                 resolved_inc = _eval_dynamic_expr(
                     inc_expr,
                     work_dir=cur_wdir,
@@ -4482,11 +4376,12 @@ def _parse_spec_pass(
                     )
                     entries.append(("file", clean_item, cond_expr, list(cur_chain)))
             elif line == "cmd" or line.startswith("cmd "):
-                cmd_str = line[len("cmd") :].strip()
-                if cmd_str:
-                    _ensure_root_spec_trusted(root_spec_file, trust_state, f"command {cmd_str!r}{origin_s}", prog)
+                if shell_info is not None:
+                    _ensure_root_spec_trusted(
+                        root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                    )
                     if not prepass_only:
-                        entries.append(("cmd", cmd_str, cond_expr, list(cur_chain)))
+                        entries.append(("cmd", shell_info[1], cond_expr, list(cur_chain)))
             elif line == "rule" or line.startswith("rule "):
                 parts = shlex.split(line)
                 targets, vmap = _parse_rule_directive_tokens(
@@ -4560,7 +4455,7 @@ def _parse_spec_pass(
                     runtime_state=rt_state,
                     live_session_vars=live_sess,
                 ):
-                    comb_cond = " and ".join(c for c in (cond_expr, sub_cond) if c) or None
+                    comb_cond = conjoin_if_conditions([c for c in (cond_expr, sub_cond) if c], prog) or None
                     entries.append((sub_kind, sub_val, comb_cond, sub_chain))
                 cur_wdir = rt_state["wdir"]  # type: ignore[assignment]
                 for rk, rv in sub_resolved.items():

@@ -760,13 +760,26 @@ class TestBundle(AgentsBundleTestCase):
         self.assertEqual(by_val[("cmd", "printf leaf_ok")], [top_ref, leaf_ref])
         self.assertEqual(by_val[("prompt", "Leaf prompt")], [top_ref, leaf_ref])
 
-        # 2. Verify collect_directive_items preserves full multi-hop chain across nested bundles
-        items = mod.collect_directive_items(
-            "bundle",
-            "vitalio/agents-rules:default",
+        # 2. Verify parse_spec + collect_directive_items preserves full multi-hop chain across nested bundles
+        sub_parsed = mod.parse_spec(
+            "bundle vitalio/agents-rules:default\n",
             work_dir=self.tmp,
             chain=[top_ref, leaf_ref],
         )
+        items = []
+        for d_kind, d_val, _d_cond, d_chain in sub_parsed:
+            if d_kind == "directive":
+                d_parts = mod.shlex.split(d_val)
+                d_tgt, d_vmap = mod._parse_directive_tokens(d_parts[1:], "context")
+                items.extend(
+                    mod.collect_directive_items(
+                        d_parts[0],
+                        d_tgt,
+                        cli_vars=d_vmap,
+                        work_dir=self.tmp,
+                        chain=d_chain,
+                    )
+                )
         self.assertTrue(len(items) >= 2)
         by_uid = {uid: chain for uid, _prov, _body, chain in items}
         self.assertEqual(
@@ -1652,11 +1665,14 @@ class TestBundle(AgentsBundleTestCase):
             self.assertIn("LOCAL_PKG_SIB_RULE_BODY", r_lp1.stdout)
             self.assertIn("local_pkg_sib_v1", r_lp1.stdout)
 
-            # Also verify collect_directive_items directly on ./packages/my_pkg:main
-            direct_items = mod.collect_directive_items("bundle", "./packages/my_pkg:main", work_dir=repo)
-            direct_bodies = "\n".join(item[2] for item in direct_items)
-            self.assertIn("LOCAL_PKG_SUB_RULE_BODY", direct_bodies)
-            self.assertIn("LOCAL_PKG_SIB_RULE_BODY", direct_bodies)
+            # Also verify build_bundle directly on ./packages/my_pkg:main
+            direct_body, _ = mod.build_bundle(
+                work_dir=repo,
+                cli_bundles=["./packages/my_pkg:main"],
+                plain=True,
+            )
+            self.assertIn("LOCAL_PKG_SUB_RULE_BODY", direct_body)
+            self.assertIn("LOCAL_PKG_SIB_RULE_BODY", direct_body)
 
             # Modifying sibling.bundle inside ./packages/my_pkg/agents/ invalidates composite sha256 trust
             sibling_b.write_text(
@@ -2254,6 +2270,54 @@ class TestBundle(AgentsBundleTestCase):
                 self.assertNotEqual(r_bad.returncode, 0, msg=r_bad.stdout)
                 self.assertIn(expected_err, r_bad.stderr)
 
+    def test_flat_trusted_store_schema_and_canonical_shell_template_helper(self):
+        mod = self._load_bundle_module()
+        repo = self.tmp / "flat_trust_repo"
+        repo.mkdir()
+        spec = repo / ".context.bundle"
+        spec.write_text("cmd printf flat_ok\n", encoding="utf-8")
+        digest = mod._spec_sha256(spec)
+        tpath = mod.trust_file_path()
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+
+        # Legacy nested schemas are rejected/ignored
+        for legacy_payload in (
+            {"trusted": {str(spec.resolve()): {"sha256": digest}}},
+            {"trusted": {str(spec.resolve()): digest}},
+            {str(spec.resolve()): {"sha256": digest}},
+        ):
+            tpath.write_text(mod.json.dumps(legacy_payload), encoding="utf-8")
+            self.assertEqual(mod._load_trusted_store(), {})
+            self.assertFalse(mod.is_spec_trusted(spec))
+
+        # Flat {realpath: sha256} schema is accepted
+        tpath.write_text(mod.json.dumps({str(spec.resolve()): digest}), encoding="utf-8")
+        self.assertEqual(mod._load_trusted_store(), {str(spec.resolve()): digest})
+        self.assertTrue(mod.is_spec_trusted(spec))
+
+        # Canonical _extract_directive_shell_template covers cmd, let subshell, file subshell, and header
+        sub_let = "let x=" + "$" + "( printf hi )"
+        sub_let_empty = "let x=" + "$" + "( )"
+        sub_file = "file " + "$" + "( git diff --name-only )"
+        self.assertEqual(
+            mod._extract_directive_shell_template("cmd echo hello"),
+            ("cmd", "echo hello", "cmd echo hello", "command 'echo hello'"),
+        )
+        self.assertEqual(
+            mod._extract_directive_shell_template(sub_let),
+            ("let", "printf hi", "let x=" + "$" + "(printf hi)", "command substitution '" + "$" + "(printf hi)'"),
+        )
+        self.assertEqual(
+            mod._extract_directive_shell_template(sub_file),
+            ("file", "git diff --name-only", "file " + "$" + "(git diff --name-only)", "command substitution '" + "$" + "(git diff --name-only)'"),
+        )
+        self.assertEqual(
+            mod._extract_directive_shell_template("header Bundle-Pre-Run: make check"),
+            ("header", "Bundle-Pre-Run: make check", "header Bundle-Pre-Run: make check", "'header Bundle-Pre-Run: make check'"),
+        )
+        for non_shell in ("cmd   ", "let x=literal", sub_let_empty, "file README.md", "header   ", "prompt hi"):
+            self.assertIsNone(mod._extract_directive_shell_template(non_shell))
+
 
 class TestCompiledSource(AgentsBundleTestCase):
     SPEC = "bundle vitalio/agents-rules\nfile AGENTS.md\n"
@@ -2702,13 +2766,87 @@ class TestCompiledSource(AgentsBundleTestCase):
             ],
         )
 
+        r_verbose = self._run([str(SCRIPT), "-v", "--plain"], cwd=str(self.tmp))
+        self._assert_ok(r_verbose)
+        self.assertIn(
+            "# [bundle agents/child_lifecycle.bundle -> "
+            "if role=work|design|review and lifecycle=1 and role!=plan and task!=OTHER and .vcs=git "
+            "rule vitalio/agents-rules:core/lang -> agents/core/lang.md]",
+            r_verbose.stdout,
+        )
+
+        # Verify elif after non-invariant if is classified as Layer 2 and carries negated prior condition,
+        # while purely invariant if/elif/else stays in Layer 1
+        cur_os = "macos" if sys.platform == "darwin" else "linux"
+        other_os = "linux" if cur_os == "macos" else "macos"
+        (self.tmp / ".context.bundle").write_text(
+            f"if .os={other_os}\n"
+            "    rule vitalio/agents-rules:role/plan\n"
+            "elif .vcs=git\n"
+            "    rule vitalio/agents-rules:core/ssot\n"
+            "if role=plan\n"
+            "    rule vitalio/agents-rules:role/audit\n"
+            f"elif .os={cur_os}\n"
+            "    rule vitalio/agents-rules:core/lang\n"
+            "prompt Elif invariance check\n",
+            encoding="utf-8",
+        )
+        r_elif = self._run([str(SCRIPT), "-v", "role=work"], cwd=str(self.tmp))
+        self._assert_ok(r_elif)
+        _, elif_frags = self._extract_fragments(r_elif.stdout)
+        elif_rule_ids = [m["id"] for m, _ in elif_frags if m["kind"] == "rule"]
+        self.assertEqual(
+            elif_rule_ids,
+            [
+                "vitalio/agents-rules:core/ssot",
+                "vitalio/context-bundle:context",
+                "vitalio/agents-rules:core/lang",
+            ],
+        )
+        self.assertIn(
+            f"# [if .os!={other_os} and .vcs=git rule vitalio/agents-rules:core/ssot -> agents/core/ssot.md]",
+            r_elif.stdout,
+        )
+        self.assertIn(
+            f"# [if role!=plan and .os={cur_os} rule vitalio/agents-rules:core/lang -> agents/core/lang.md]",
+            r_elif.stdout,
+        )
+
+        # Nested if/elif/else inside outer branch in --list uses grammatical negated conditions
+        (agents_dir / "nested_branches.bundle").write_text(
+            "# Description: Nested elif/else catalog check\n"
+            "if role=work\n"
+            "    if lifecycle=1\n"
+            "        rule vitalio/agents-rules:vcs/git\n"
+            "    elif lifecycle=2\n"
+            "        rule vitalio/agents-rules:role/audit\n"
+            "    else\n"
+            "        rule vitalio/agents-rules:core/ssot\n",
+            encoding="utf-8",
+        )
         r_list = self._run([str(SCRIPT), "--list", str(self.tmp)], cwd=str(self.tmp))
         self._assert_ok(r_list)
+        self.assertIn("if role=plan rule vitalio/agents-rules:role/plan", r_list.stdout)
+        self.assertIn("elif task=OTHER rule vitalio/agents-rules:role/audit", r_list.stdout)
         self.assertIn(
             "if role=work|design|review and lifecycle=1 rule vitalio/agents-rules:vcs/git",
             r_list.stdout,
         )
-        self.assertIn("else and .vcs=git rule vitalio/agents-rules:core/lang", r_list.stdout)
+        self.assertIn(
+            "if role!=plan and task!=OTHER and .vcs=git rule vitalio/agents-rules:core/lang",
+            r_list.stdout,
+        )
+        self.assertIn(
+            "if role=work and lifecycle!=1 and lifecycle=2 rule vitalio/agents-rules:role/audit",
+            r_list.stdout,
+        )
+        self.assertIn(
+            "if role=work and lifecycle!=1 and lifecycle!=2 rule vitalio/agents-rules:core/ssot",
+            r_list.stdout,
+        )
+        self.assertNotIn("if else", r_list.stdout)
+        self.assertNotIn("and elif", r_list.stdout)
+        self.assertNotIn("and else", r_list.stdout)
 
 
 if __name__ == "__main__":

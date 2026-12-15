@@ -1,4 +1,4 @@
-# 🎯 [NEXT] B7: Fix nested if/elif/else condition traces, remove dead bundle evaluator and legacy shims
+# 🔎 [REVIEW] B7: Fix nested if/elif/else condition traces, remove dead bundle evaluator and legacy shims — *Fixed nested if/elif/else condition traces and Layer-1 invariance, pruned dead bundle evaluator and legacy trust shim, and unified shell-template extraction*
 
 - Bump: `PATCH`
 - Fix nested `if`/`elif`/`else` condition tracing and Layer-1 invariance checks, and remove dead/duplicated code in `src/rules_engine.py` and `src/bundle.py`:

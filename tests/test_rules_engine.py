@@ -828,13 +828,14 @@ class TestRulesEngine(AgentsBundleTestCase):
             )
 
             # 1. rule vitalio/todo-md inside vitalio/agents-rules:adapters/todo-md resolves to vitalio/todo-md:todo
-            items_ok = mod.collect_directive_items(
-                "bundle",
-                "vitalio/agents-rules:adapters/todo-md",
+            assembled_ok, _ = mod.build_bundle(
                 work_dir=repo,
+                cli_bundles=["vitalio/agents-rules:adapters/todo-md"],
             )
-            self.assertEqual([it[0] for it in items_ok], ["vitalio/todo-md:todo"])
-            self.assertIn("NESTED_REPO_SHORTHAND_TODO_BODY", items_ok[0][2])
+            _, ok_frags = self._extract_fragments(assembled_ok)
+            ok_rules = [(m["id"], b) for m, b in ok_frags if m["kind"] == "rule" and m["id"] != "vitalio/context-bundle:context"]
+            self.assertEqual([r[0] for r in ok_rules], ["vitalio/todo-md:todo"])
+            self.assertIn("NESTED_REPO_SHORTHAND_TODO_BODY", ok_rules[0][1])
 
             r_adapter_ok = self._run(
                 [str(SCRIPT), "--bundle", "vitalio/agents-rules:adapters/todo-md", "--plain"],
@@ -864,11 +865,10 @@ class TestRulesEngine(AgentsBundleTestCase):
                         self.assertNotEqual(call.args[0], bad_rule)
 
                     with self.assertRaises(SystemExit) as ctx:
-                        mod.collect_directive_items(
-                            "bundle",
-                            b_target,
-                            cli_vars={"role": "reivew"} if cli_extra else None,
+                        mod.build_bundle(
                             work_dir=repo,
+                            cli_bundles=[b_target],
+                            cli_vars={"role": "reivew"} if cli_extra else None,
                         )
                     self.assertIn(f"unknown rule {bad_rule!r} in package 'vitalio/agents-rules'", str(ctx.exception))
                     for call in spy_remote.call_args_list:
@@ -916,7 +916,12 @@ class TestRulesEngine(AgentsBundleTestCase):
         self.assertFalse(mod.eval_if_condition("same_dir and same_dir!={{.workdir:}}", vmap))
         self.assertTrue(mod.eval_if_condition("same_dir={{fallback_var:/repo/main}}", vmap))
 
-        # collect_directive_items supports mutable local let rebinding and rejects readonly .var / child workdir & mount
+        # collect_directive_items handles only 'rule' directives
+        with self.assertRaises(SystemExit) as bad_kind_cm:
+            mod.collect_directive_items("bundle", "vitalio/agents-rules:default", work_dir=self.tmp)
+        self.assertIn("directive kind must be 'rule'", str(bad_kind_cm.exception))
+
+        # parse_spec / build_bundle support mutable local let rebinding and reject readonly .var / child workdir & mount
         pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
         (pkg_dir / "agents" / "rebind_test.md").write_text(
             "# Description: Rebind rule\n- CMD={{cmd:unset}} WDIR={{.workdir:}} DIR={{.dir:}}\n",
@@ -929,29 +934,29 @@ class TestRulesEngine(AgentsBundleTestCase):
             "rule rebind_test\n",
             encoding="utf-8",
         )
-        items_default = mod.collect_directive_items(
-            "bundle",
-            "vitalio/agents-rules:rebind_test",
+        body_default, _ = mod.build_bundle(
+            work_dir=self.tmp,
+            cli_bundles=["vitalio/agents-rules:rebind_test"],
             cli_vars={"todo_md.dir": str(self.tmp.resolve())},
-            work_dir=self.tmp,
+            plain=True,
         )
-        self.assertIn("CMD=todo ", items_default[0][2])
+        self.assertIn("CMD=todo ", body_default)
 
-        items_rebound = mod.collect_directive_items(
-            "bundle",
-            "vitalio/agents-rules:rebind_test",
+        body_rebound, _ = mod.build_bundle(
+            work_dir=self.tmp,
+            cli_bundles=["vitalio/agents-rules:rebind_test"],
             cli_vars={"todo_md.dir": "/custom/tasks"},
-            work_dir=self.tmp,
+            plain=True,
         )
-        self.assertIn("CMD=todo -C /custom/tasks ", items_rebound[0][2])
+        self.assertIn("CMD=todo -C /custom/tasks ", body_rebound)
 
-        items_cli_ovr = mod.collect_directive_items(
-            "bundle",
-            "vitalio/agents-rules:rebind_test",
-            cli_vars={"todo_md.dir": "/custom/tasks", "cmd": "my-todo"},
+        body_cli_ovr, _ = mod.build_bundle(
             work_dir=self.tmp,
+            cli_bundles=["vitalio/agents-rules:rebind_test"],
+            cli_vars={"todo_md.dir": "/custom/tasks", "cmd": "my-todo"},
+            plain=True,
         )
-        self.assertIn("CMD=my-todo ", items_cli_ovr[0][2])
+        self.assertIn("CMD=my-todo ", body_cli_ovr)
 
         for bad_name, bad_line, expected_err in (
             ("let_dot", "let .os=macos\nrule rebind_test\n", "leading-dot builtin variables are read-only"),
@@ -962,7 +967,7 @@ class TestRulesEngine(AgentsBundleTestCase):
             with self.subTest(bad_case=bad_name):
                 (pkg_dir / "agents" / f"bad_{bad_name}.bundle").write_text(bad_line, encoding="utf-8")
                 with self.assertRaises(SystemExit) as cm:
-                    mod.collect_directive_items("bundle", f"vitalio/agents-rules:bad_{bad_name}", work_dir=self.tmp)
+                    mod.parse_spec(f"bundle vitalio/agents-rules:bad_{bad_name}\n", work_dir=self.tmp)
                 self.assertIn(expected_err, str(cm.exception))
 
     def test_double_brace_vars_single_brace_preservation_and_skill_md_support(self):
@@ -1120,30 +1125,96 @@ class TestRulesEngine(AgentsBundleTestCase):
             "else\n"
             "    rule vitalio/agents-rules:core/lang\n"
         )
+        # Condition negation and conjunction helpers preserve valid condition syntax & boolean truth tables
+        self.assertEqual(mod.negate_if_condition("role=work|design|review"), "role!=work|design|review")
+        self.assertEqual(mod.negate_if_condition("role!=work|design"), "role=work|design")
+        self.assertEqual(mod.negate_if_condition("role"), "!role")
+        self.assertEqual(mod.negate_if_condition("!role"), "role")
+        self.assertEqual(mod.negate_if_condition("title='foo bar'"), "title!='foo bar'")
+        self.assertEqual(mod.negate_if_condition("role=plan or task=F99"), "role!=plan and task!=F99")
+        self.assertEqual(mod.negate_if_condition("role=work and lifecycle=1"), "role!=work or lifecycle!=1")
+        self.assertEqual(
+            mod.negate_if_condition("role=work and lifecycle=1 or task=F99"),
+            "role!=work and task!=F99 or lifecycle!=1 and task!=F99",
+        )
+        for expr in (
+            "a=1",
+            "a!=1|2",
+            "a",
+            "!a",
+            "a=1 or b=2",
+            "a=1 and b=2",
+            "a=1 and b=2 or c=3",
+        ):
+            neg_expr = mod.negate_if_condition(expr)
+            for va in ("", "1", "2"):
+                for vb in ("", "2", "9"):
+                    for vc in ("", "3"):
+                        env_sample = {"a": va, "b": vb, "c": vc}
+                        self.assertEqual(
+                            mod.eval_if_condition(neg_expr, env_sample),
+                            not mod.eval_if_condition(expr, env_sample),
+                        )
+
         stripped = mod.strip_if_blocks_and_lines(nested_spec)
-        self.assertIn(
-            ("role=work|design|review and lifecycle=1", "rule vitalio/agents-rules:vcs/git"),
+        self.assertEqual(
             stripped,
+            [
+                ("role=work|design|review and lifecycle=1", "rule vitalio/agents-rules:vcs/git"),
+                (".os=linux and .vcs=git", "rule vitalio/agents-rules:core/ssot"),
+                ("role=plan", "rule vitalio/agents-rules:role/plan"),
+                ("elif task=F99", "rule vitalio/agents-rules:role/audit"),
+                ("else", "rule vitalio/agents-rules:core/lang"),
+            ],
         )
-        self.assertIn(
-            (".os=linux and .vcs=git", "rule vitalio/agents-rules:core/ssot"),
-            stripped,
+        deep_stripped = mod.strip_if_blocks_and_lines(
+            "if role=plan or role=review\n"
+            "    rule r_top\n"
+            "elif task=F99\n"
+            "    if .vcs=git\n"
+            "        rule r_elif_nested\n"
+            "else\n"
+            "    if .os=linux\n"
+            "        rule r_else_nested\n"
         )
+        self.assertEqual(
+            deep_stripped,
+            [
+                ("role=plan or role=review", "rule r_top"),
+                ("role!=plan and role!=review and task=F99 and .vcs=git", "rule r_elif_nested"),
+                ("role!=plan and role!=review and task!=F99 and .os=linux", "rule r_else_nested"),
+            ],
+        )
+
         nested_bdir = self.tmp / "agents"
         nested_bdir.mkdir(parents=True, exist_ok=True)
         (nested_bdir / "nested_cond.bundle").write_text(
             "# Description: Nested condition bundle\n" + nested_spec,
             encoding="utf-8",
         )
-        inv_map: dict[str, bool] = {}
-        collected = mod.collect_directive_items(
-            "bundle",
-            str(nested_bdir / "nested_cond.bundle"),
+        parsed_entries = mod.parse_spec(
+            f"bundle {(nested_bdir / 'nested_cond.bundle').as_posix()}\n",
             cli_vars={"role": "work", "lifecycle": "1", ".os": "linux", ".vcs": "git"},
             work_dir=self.tmp,
-            dynamic_vars={"role", "lifecycle", "task"},
-            rule_invariance=inv_map,
         )
+        inv_map: dict[str, bool] = {}
+        collected = []
+        for e_kind, e_val, e_cond, e_chain in parsed_entries:
+            if e_kind == "directive":
+                d_parts = mod.shlex.split(e_val)
+                d_tgt, d_vmap = mod._parse_directive_tokens(d_parts[1:], "context")
+                collected.extend(
+                    mod.collect_directive_items(
+                        d_parts[0],
+                        d_tgt,
+                        cli_vars=d_vmap,
+                        work_dir=self.tmp,
+                        chain=e_chain,
+                        cond_expr=e_cond,
+                        dynamic_vars={"role", "lifecycle", "task"},
+                        rule_invariance=inv_map,
+                    )
+                )
         collected_ids = [uid for uid, _p, _b, _c in collected]
         self.assertEqual(
             collected_ids,
@@ -1153,6 +1224,8 @@ class TestRulesEngine(AgentsBundleTestCase):
                 "vitalio/agents-rules:core/lang",
             ],
         )
+        by_cond = {mod.shlex.split(v)[1]: c for k, v, c, _ch in parsed_entries if k == "directive"}
+        self.assertEqual(by_cond["vitalio/agents-rules:core/lang"], "role!=plan and task!=F99")
         self.assertFalse(inv_map["vitalio/agents-rules:vcs/git"])
         self.assertTrue(inv_map["vitalio/agents-rules:core/ssot"])
         self.assertFalse(inv_map["vitalio/agents-rules:core/lang"])
