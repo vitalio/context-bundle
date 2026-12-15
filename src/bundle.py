@@ -35,29 +35,25 @@ from src.agents_md import (
 from src.tree import _tree_from_args
 from src.rules_engine import (
     VAR_NAME_RE,
-    _cond_is_invariant,
     _find_bundle_file_in_pkg,
     _is_external_bundle_source,
     _is_local_path_spec,
     _is_nested_repo_shorthand,
     _is_url_spec,
-    _resolve_relative_url_target,
-    _rule_template_is_invariant,
     _parse_directive_tokens,
     _parse_md_text,
     _parse_rule_directive_tokens,
     _render_rule_vars,
     _resolve_bundle_context,
     _resolve_package_rel_file,
+    _resolve_relative_url_target,
     builtin_vars,
     collect_directive_items,
     env_vars,
     eval_if_condition,
     format_collected_rules,
     parse_bundle_ast,
-    resolve_bundle_source,
     set_package_overlay,
-    strip_if_blocks_and_lines,
     wrap_bundle_fragment,
 )
 from src.includes import IncludeSpan, _expand_include, _is_within_root, display_path, merge_spans, read_span, render_span, span_from_fragment
@@ -743,7 +739,6 @@ def _static_inspect_root_trust_ast(
     in_child_bundle: bool,
     is_external: bool,
     bundle_label: str,
-    work_dir: Path | None,
     prog: str,
     inherited_vars: set[str] | None = None,
 ) -> None:
@@ -889,7 +884,6 @@ def _parse_spec_pass(
             in_child_bundle,
             is_external,
             bundle_label,
-            cur_wdir,
             prog,
             inherited_vars=inherited_vars,
         )

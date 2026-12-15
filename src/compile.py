@@ -18,6 +18,7 @@ from src.rules_engine import (
     _is_repo_shorthand_spec,
     _load_package_from_dir,
     _match_rule_in_dict,
+    _parse_directive_tokens,
     _parse_rule_directive_tokens,
     _parse_target_spec,
     _resolve_bundle_context,
@@ -95,12 +96,8 @@ class _PackageCollector:
                 except ValueError as exc:
                     raise self.fail(f"invalid line {line!r}: {exc}") from None
                 if parts[0] == "bundle":
-                    targets, _vars = _parse_rule_directive_tokens(parts[1:], self.prog)
-                    if len(targets) > 1:
-                        raise SystemExit(
-                            f"{self.prog}: unexpected argument {targets[1]!r} after target {targets[0]!r}"
-                        )
-                    self.bundle(targets[0], bundle_dir, default_pkg, pkg_dir)
+                    target, _vars = _parse_directive_tokens(parts[1:], self.prog)
+                    self.bundle(target, bundle_dir, default_pkg, pkg_dir)
                 else:
                     targets, _vars = _parse_rule_directive_tokens(
                         parts[1:],

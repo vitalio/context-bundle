@@ -1242,21 +1242,6 @@ def _resolve_bundle_context(
     return f"{pkg_id}:{ik}", _parse_md_text(raw, bfile.stem)[1], pkg_id, pkg_dir, bfile.parent
 
 
-def resolve_bundle_source(
-    target_spec: str,
-    work_dir: Path | None = None,
-    refresh: bool = False,
-    default_pkg: str | None = None,
-) -> tuple[str, str]:
-    canonical_id, body, _, _, _ = _resolve_bundle_context(
-        target_spec,
-        work_dir=work_dir,
-        refresh=refresh,
-        default_pkg=default_pkg,
-    )
-    return canonical_id, body
-
-
 def collect_directive_items(
     kind: str,
     target_spec: str,
@@ -1655,26 +1640,6 @@ def format_collected_rules(
         chunks.append(chunk)
     sep = "\n\n" if verbose else "\n"
     return sep.join(chunks)
-
-
-def render_directive(
-    kind: str,
-    target_spec: str,
-    cli_vars: dict[str, str] | None = None,
-    work_dir: Path | None = None,
-    refresh: bool = False,
-    default_pkg: str | None = None,
-    verbose: bool = False,
-) -> str:
-    items = collect_directive_items(
-        kind,
-        target_spec,
-        cli_vars=cli_vars,
-        work_dir=work_dir,
-        refresh=refresh,
-        default_pkg=default_pkg,
-    )
-    return format_collected_rules(items, verbose=verbose)
 
 
 def _write_catalog_section(

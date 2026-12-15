@@ -122,7 +122,7 @@ class TestStandaloneModules(unittest.TestCase):
             ("header", "HELP_SECTIONS"),
             ("core", "prog_name"),
             ("tree", "cmd_tree"),
-            ("rules_engine", "render_directive"),
+            ("rules_engine", "collect_directive_items"),
             ("bundle", "cmd_bundle"),
             ("cli", "main"),
         ):

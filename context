@@ -2117,21 +2117,6 @@ def _resolve_bundle_context(
     return f"{pkg_id}:{ik}", _parse_md_text(raw, bfile.stem)[1], pkg_id, pkg_dir, bfile.parent
 
 
-def resolve_bundle_source(
-    target_spec: str,
-    work_dir: Path | None = None,
-    refresh: bool = False,
-    default_pkg: str | None = None,
-) -> tuple[str, str]:
-    canonical_id, body, _, _, _ = _resolve_bundle_context(
-        target_spec,
-        work_dir=work_dir,
-        refresh=refresh,
-        default_pkg=default_pkg,
-    )
-    return canonical_id, body
-
-
 def collect_directive_items(
     kind: str,
     target_spec: str,
@@ -2530,26 +2515,6 @@ def format_collected_rules(
         chunks.append(chunk)
     sep = "\n\n" if verbose else "\n"
     return sep.join(chunks)
-
-
-def render_directive(
-    kind: str,
-    target_spec: str,
-    cli_vars: dict[str, str] | None = None,
-    work_dir: Path | None = None,
-    refresh: bool = False,
-    default_pkg: str | None = None,
-    verbose: bool = False,
-) -> str:
-    items = collect_directive_items(
-        kind,
-        target_spec,
-        cli_vars=cli_vars,
-        work_dir=work_dir,
-        refresh=refresh,
-        default_pkg=default_pkg,
-    )
-    return format_collected_rules(items, verbose=verbose)
 
 
 def _write_catalog_section(
@@ -4097,7 +4062,6 @@ def _static_inspect_root_trust_ast(
     in_child_bundle: bool,
     is_external: bool,
     bundle_label: str,
-    work_dir: Path | None,
     prog: str,
     inherited_vars: set[str] | None = None,
 ) -> None:
@@ -4243,7 +4207,6 @@ def _parse_spec_pass(
             in_child_bundle,
             is_external,
             bundle_label,
-            cur_wdir,
             prog,
             inherited_vars=inherited_vars,
         )
@@ -5613,12 +5576,8 @@ class _PackageCollector:
                 except ValueError as exc:
                     raise self.fail(f"invalid line {line!r}: {exc}") from None
                 if parts[0] == "bundle":
-                    targets, _vars = _parse_rule_directive_tokens(parts[1:], self.prog)
-                    if len(targets) > 1:
-                        raise SystemExit(
-                            f"{self.prog}: unexpected argument {targets[1]!r} after target {targets[0]!r}"
-                        )
-                    self.bundle(targets[0], bundle_dir, default_pkg, pkg_dir)
+                    target, _vars = _parse_directive_tokens(parts[1:], self.prog)
+                    self.bundle(target, bundle_dir, default_pkg, pkg_dir)
                 else:
                     targets, _vars = _parse_rule_directive_tokens(
                         parts[1:],

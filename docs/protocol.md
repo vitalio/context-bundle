@@ -46,7 +46,7 @@ Preamble headers are partitioned into three tiers. All `Bundle-*` headers
 | **2. Root System** | `Bundle-Mount: <abs_1>, <abs_2>, ...` | Output only | Comma-space-separated list of deduplicated canonical resolved absolute paths mounted for the session. Omitted when no mounts are configured. |
 | **2. Root System** | `Bundle-Pre-Run: <shell_cmd>` | Output only | Optional root-configured shell command executed by the downstream runner before each command block. |
 | **2. Root System** | `Bundle-Post-Run: <shell_cmd>` | Output only | Optional root-configured shell filter command piped on the combined output of each downstream command block. |
-| **3. Context** | `<Key>: <Value>` | Output / Input | Non-`Bundle-*` metadata headers (`Role`, `Task`, `Title`, `Dir`, `Cmd`, custom keys) normalized to `Title-Kebab-Case`. |
+| **3. Context** | `<Key>: <Value>` | Output / Input | Non-`Bundle-*` metadata headers (`Role`, `Task`, `Title`, `Status`, custom keys) normalized to `Title-Kebab-Case`. |
 
 ## 3. Producer Header Namespacing on Piped `stdin`
 
@@ -73,10 +73,10 @@ When piped `stdin` begins with a valid `<Key>: <Value>` preamble:
   Every non-`Bundle-*` header `Key: Value` on `stdin` is namespaced under the
   active producer as both:
   - `<owner>.<repo>.<key_norm>` (for example `vitalio.todo_md.task`,
-    `vitalio.todo_md.dir`, `vitalio.todo_md.cmd`), and
+    `vitalio.todo_md.dir`, `vitalio.todo_md.status`), and
   - `<repo>.<key_norm>` (for example `todo_md.task`, `todo_md.dir`,
-    `todo_md.cmd`) whenever `<repo>` is unambiguous across all producers in the
-    pipeline.
+    `todo_md.status`) whenever `<repo>` is unambiguous across all producers in
+    the pipeline.
 - **Ambiguous short alias suppression:** If two distinct owners in the same
   pipeline share the same `<repo>` short name (for example `vitalio/todo-md`
   and `acme/todo-md`), the ambiguous short alias `<repo>.<key_norm>` is omitted

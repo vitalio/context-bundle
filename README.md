@@ -377,9 +377,9 @@ the assembled body sections (`===== Rules =====`,
   (or `<producer>`) is present, `/` is normalized to `.` and `-` to `_` so
   every non-`Bundle-*` header (including `Dir` or unprefixed `Workdir`)
   populates both `<owner>.<repo>.<key_lower>` (for example
-  `vitalio.todo_md.task`, `vitalio.todo_md.dir`, `vitalio.todo_md.cmd`) and
+  `vitalio.todo_md.task`, `vitalio.todo_md.dir`, `vitalio.todo_md.status`) and
   the unambiguous short alias `<repo>.<key_lower>` (`todo_md.task`,
-  `todo_md.dir`, `todo_md.cmd`, `todo_md.prefix`, `todo_md.status`,
+  `todo_md.dir`, `todo_md.prefix`, `todo_md.status`,
   `todo_md.title`, `todo_md.role`) while rejecting duplicate producer names in
   the same pipeline. A single-token body sets `task=<ID>` (or
   `<producer>.task=<ID>`), any remaining body text is prepended to the prompt,
