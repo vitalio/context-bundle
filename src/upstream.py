@@ -36,6 +36,7 @@ class PipedInput:
         self.bundle_name: str | None = None
         self.producers: list[str] = []
         self.fragments: list[tuple[dict[str, object], str]] = []
+        self.warnings: list[str] = []
 
     @property
     def has_prompt(self) -> bool:
@@ -102,18 +103,28 @@ def group_fragments(
 def parse_stdin_pipe(stdin_text: str) -> PipedInput:
     prog = prog_name()
     result = PipedInput()
-    raw = stdin_text.strip()
+    raw = stdin_text.strip(" \t\n")
     if not raw:
         return result
-    lines = raw.splitlines()
+    lines = raw.split("\n")
     preamble_items: list[tuple[str, str]] = []
     idx = 0
     while idx < len(lines):
         ln = lines[idx]
-        if not ln.strip():
+        if not ln.strip(" \t"):
+            if "\r" in ln or "\0" in ln:
+                if any(k.lower().startswith("bundle-") for k, _ in preamble_items):
+                    raise SystemExit(f"{prog}: malformed header line in protocol preamble on stdin: {ln!r}")
+                break
+            break
+        if "\r" in ln or "\0" in ln:
+            if any(k.lower().startswith("bundle-") for k, _ in preamble_items) or _HEADER_RE.match(ln):
+                raise SystemExit(f"{prog}: malformed header line in protocol preamble on stdin: {ln!r}")
             break
         hm = _HEADER_RE.fullmatch(ln)
         if not hm:
+            if any(k.lower().startswith("bundle-") for k, _ in preamble_items):
+                raise SystemExit(f"{prog}: malformed header line in protocol preamble on stdin: {ln!r}")
             break
         preamble_items.append((hm.group(1), hm.group(2).strip() if hm.group(2) is not None else ""))
         idx += 1
@@ -124,15 +135,13 @@ def parse_stdin_pipe(stdin_text: str) -> PipedInput:
         short_to_producers: dict[str, set[str]] = {}
         current_producer: str | None = None
         raw_vars: list[tuple[str | None, str, str]] = []
-        seen_bundle_workdir = False
 
         for k, v in preamble_items:
             kl = k.lower()
-            if kl == "bundle-workdir":
-                result.workdir = v
-                seen_bundle_workdir = True
-            elif kl == "bundle-mount":
+            if kl == "bundle-protocol":
                 continue
+            elif kl == "bundle-workdir":
+                result.workdir = v
             elif kl == "bundle-boundary":
                 result.boundary = v or None
             elif kl == "bundle-command":
@@ -153,10 +162,9 @@ def parse_stdin_pipe(stdin_text: str) -> PipedInput:
                     result.bundle_name = p_norm
                     current_producer = p_norm
             elif kl.startswith("bundle-"):
+                result.warnings.append(f"ignored incoming root system header {k!r} on stdin")
                 continue
             else:
-                if kl == "workdir" and not seen_bundle_workdir:
-                    result.workdir = v
                 if v:
                     raw_vars.append((current_producer, kl, v))
 

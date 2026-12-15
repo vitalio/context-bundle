@@ -78,6 +78,7 @@ def strip_module_imports(
 def assemble_source() -> str:
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     rule_text = (ROOT / "agents" / "context.md").read_text(encoding="utf-8")
+    bundle_rule_text = (ROOT / "agents" / "bundle.md").read_text(encoding="utf-8")
     texts = {m: (SRC_DIR / m).read_text(encoding="utf-8").rstrip() for m in MODULE_ORDER}
     header_imports = header_import_set(texts["header.py"])
     chunks: list[str] = []
@@ -85,10 +86,13 @@ def assemble_source() -> str:
         txt = texts[m]
         if m == "header.py":
             txt = txt.replace('VERSION = "__VERSION__"', f'VERSION = "{ver}"')
-            marker = 'EMBEDDED_RULE_CONTEXT = ""'
-            if txt.count(marker) != 1:
-                raise SystemExit("build.py: embedded rule placeholder not found in header.py")
-            txt = txt.replace(marker, f"EMBEDDED_RULE_CONTEXT = {rule_text!r}")
+            for marker, repl in (
+                ('EMBEDDED_RULE_CONTEXT = ""', f"EMBEDDED_RULE_CONTEXT = {rule_text!r}"),
+                ('EMBEDDED_RULE_BUNDLE = ""', f"EMBEDDED_RULE_BUNDLE = {bundle_rule_text!r}"),
+            ):
+                if txt.count(marker) != 1:
+                    raise SystemExit(f"build.py: embedded rule placeholder {marker!r} not found in header.py")
+                txt = txt.replace(marker, repl)
         else:
             txt = strip_module_imports(m, txt, header_imports, MODULE_ORDER)
         chunks.append(txt.rstrip())

@@ -1,28 +1,35 @@
 # `context-bundle-protocol` v1 Specification
 
 `context-bundle-protocol` v1 (`Bundle-Protocol: 1`) defines the text-stream
-wire format, three-tier header taxonomy, producer header namespacing on piped
-`stdin`, and typed fragment markers exchanged between upstream producers (such
-as `todo`), `context` (`vitalio/context-bundle`), and downstream consumers
-(such as `run`).
+wire format, three-tier header taxonomy, single-line preamble grammar, producer
+header namespacing on piped `stdin`, and typed fragment markers exchanged
+between upstream producers (such as `todo`), `context`
+(`vitalio/context-bundle`), and downstream consumers (such as `run`).
 
-## 1. Stream Layout
+## 1. Stream Layout & Single-Line Preamble Grammar
 
 A protocol stream on `stdout` / `stdin` consists of:
 
-1. **Preamble header block:** One or more `Key: Value` lines at the start of
-   the stream, terminated by a blank line (or EOF when the body is empty).
+1. **Preamble header block:** One or more single-line `<Key>: <Value>` lines at
+   the start of the stream, terminated by a blank line (`\n\n`, or EOF when the
+   body is empty):
+   - `<Key>` matches `[A-Za-z][A-Za-z0-9_.-]*`.
+   - `<Value>` is a single-line UTF-8 string without `\r`, `\n`, or `\0`
+     characters (outgoing header values collapse any `\r`, `\n`, or `\0` into
+     single spaces).
+   - **Fail-fast preamble validation on `stdin`:** If the leading header lines
+     contain any `Bundle-*` header (identifying the stream as a
+     `context-bundle-protocol` stream) and the preamble is interrupted by a
+     non-empty line that does not match `<Key>: <Value>` before the terminating
+     blank line (`\n\n`), or if any preamble line contains `\r` or `\0`, the
+     consumer fails fast with a non-zero exit status and a clear diagnostic on
+     `stderr` (`malformed header line in protocol preamble on stdin: ...`).
 2. **Body sections:** Assembled content divided into:
    - `===== Rules =====` — deduplicated and stratified rule fragments.
    - `===== $ <command> =====` — file spans (`cat <file>` or
      `sed -n 'START,ENDp' <file>`) and shell command outputs in declaration
      order.
    - `===== Prompt =====` — prompt fragments and task descriptions.
-
-When `--plain` (or `CONTEXT_BUNDLE_PLAIN=1`) is active, transport and root
-system `Bundle-*` headers as well as HTML comment fragment markers are omitted
-from the output stream while context `Key: Value` headers and section headings
-are preserved.
 
 ## 2. Three-Tier Header Taxonomy & `Bundle-*` System Headers
 
@@ -35,21 +42,27 @@ Preamble headers are partitioned into three tiers. All `Bundle-*` headers
 | **1. Transport** | `Bundle-Name: <owner>/<repo>` | Output / Input | Canonical producer identifier for the stage (for example `vitalio/todo-md`, `vitalio/context-bundle`). |
 | **1. Transport** | `Bundle-Command: <cmd> [\| <cmd> ...]` | Output / Input | Command line that produced the stream; chained with ` \| ` across pipeline stages. |
 | **1. Transport** | `Bundle-Boundary: <nonce>` | Output / Input | Per-run 32-hex-character token keying `<!-- bundle:<nonce>:part ... -->` and `<!-- bundle:<nonce>:end -->` markers. |
-| **2. Root System** | `Bundle-Workdir: <abs_path>` | Output / Input | Canonical resolved target working directory. On `stdin`, `Bundle-Workdir` sets the initial working directory unless overridden on the CLI or by the root bundle. |
+| **2. Root System** | `Bundle-Workdir: <abs_path>` | Output / Input | Canonical resolved target working directory. On `stdin`, `Bundle-Workdir` sets the initial working directory when not overridden by the consumer or root bundle. |
 | **2. Root System** | `Bundle-Mount: <abs_1>, <abs_2>, ...` | Output only | Comma-space-separated list of deduplicated canonical resolved absolute paths mounted for the session. Omitted when no mounts are configured. |
 | **2. Root System** | `Bundle-Pre-Run: <shell_cmd>` | Output only | Optional root-configured shell command executed by the downstream runner before each command block. |
 | **2. Root System** | `Bundle-Post-Run: <shell_cmd>` | Output only | Optional root-configured shell filter command piped on the combined output of each downstream command block. |
-| **3. Context** | `<Key>: <Value>` | Output / Input | Non-`Bundle-*` metadata headers (`Role`, `Task`, `Title`, `Dir`, custom keys) normalized to `Title-Kebab-Case`. |
+| **3. Context** | `<Key>: <Value>` | Output / Input | Non-`Bundle-*` metadata headers (`Role`, `Task`, `Title`, `Dir`, `Workdir`, custom keys) normalized to `Title-Kebab-Case`. |
 
 ## 3. Producer Header Namespacing on Piped `stdin`
 
-When piped `stdin` begins with a `Key: Value` preamble:
+When piped `stdin` begins with a valid `<Key>: <Value>` preamble:
 
-- **Recognized incoming `Bundle-*` headers:** Only `Bundle-Protocol`,
-  `Bundle-Name`, `Bundle-Command`, `Bundle-Boundary`, and `Bundle-Workdir` are
-  consumed from piped `stdin`. Any incoming `Bundle-Mount`, `Bundle-Pre-Run`,
-  `Bundle-Post-Run`, or other `Bundle-*` headers on `stdin` are ignored so root
-  system headers remain strictly controlled by the root bundle.
+- **Recognized incoming `Bundle-*` headers:** Only the four Tier 1 transport
+  headers (`Bundle-Protocol`, `Bundle-Name`, `Bundle-Command`,
+  `Bundle-Boundary`) plus `Bundle-Workdir` are accepted from piped `stdin`. All
+  `Output only` Tier 2 `Bundle-*` headers (`Bundle-Mount`, `Bundle-Pre-Run`,
+  `Bundle-Post-Run`, or any other `Bundle-*` header) from upstream producers
+  are ignored with a warning on `stderr` so root system headers remain strictly
+  controlled by the root bundle.
+- **Unprefixed `Workdir:` as a Tier 3 context header:** Unprefixed `Workdir:`
+  on `stdin` is never intercepted as the target working directory and is never
+  emitted as an unprefixed system header; it is treated strictly as a normal
+  Tier 3 context header namespaced under the active producer.
 - **Producer identification (`Bundle-Name`):** `Bundle-Name: <owner>/<repo>`
   (or `<producer>`) sets the active producer for subsequent non-`Bundle-*`
   context headers in the preamble. Producer identifiers are normalized to
@@ -57,12 +70,13 @@ When piped `stdin` begins with a `Key: Value` preamble:
   `vitalio/todo-md` -> full prefix `vitalio.todo_md`, short repo prefix
   `todo_md`).
 - **Unconditional `<owner>.<repo>.<key>` and `<repo>.<key>` namespacing:**
-  Every non-`Bundle-*` header `Key: Value` on `stdin` is namespaced under the
-  active producer as both:
+  Every non-`Bundle-*` header `Key: Value` on `stdin` (including `Dir` or
+  `Workdir`) is namespaced under the active producer as both:
   - `<owner>.<repo>.<key_norm>` (for example `vitalio.todo_md.task`,
-    `vitalio.todo_md.dir`), and
-  - `<repo>.<key_norm>` (for example `todo_md.task`, `todo_md.dir`) whenever
-    `<repo>` is unambiguous across all producers in the pipeline.
+    `vitalio.todo_md.dir`, `vitalio.todo_md.workdir`), and
+  - `<repo>.<key_norm>` (for example `todo_md.task`, `todo_md.dir`,
+    `todo_md.workdir`) whenever `<repo>` is unambiguous across all producers in
+    the pipeline.
 - **Ambiguous short alias suppression:** If two distinct owners in the same
   pipeline share the same `<repo>` short name (for example `vitalio/todo-md`
   and `acme/todo-md`), the ambiguous short alias `<repo>.<key_norm>` is omitted
@@ -72,8 +86,8 @@ When piped `stdin` begins with a `Key: Value` preamble:
 
 ## 4. Typed Fragment Markers & Stream Merging
 
-When `Bundle-Boundary: <nonce>` is active, every emitted fragment in the body
-is wrapped in single-line HTML comment markers:
+Every emitted fragment in a protocol stream body is wrapped in single-line HTML
+comment markers keyed by `Bundle-Boundary: <nonce>`:
 
 ```text
 <!-- bundle:<nonce>:part {"kind": "cmd", "name": "git status -sb", "chain": [".context.bundle"], "rc": 0, "ms": 8} -->
@@ -93,8 +107,8 @@ The JSON metadata object uses four canonical `kind` values:
    - Whole-file spans (`===== $ cat <path> =====`) and 1-based inclusive line
      slices (`===== $ sed -n '<start>,<end>p' <path> =====`) are merged by
      line coverage at first occurrence across piped upstream fragments, bundle
-     file spans, and CLI file arguments (a whole-file span absorbs slices of
-     the same file, and overlapping or adjacent slices coalesce into a single
+     file spans, and file arguments (a whole-file span absorbs slices of the
+     same file, and overlapping or adjacent slices coalesce into a single
      slice).
 3. `cmd` — `{"kind": "cmd", "name": "<shell_cmd>", "chain": [...], "rc": 0, "ms": 12}`
    - Captures command output (`===== $ <shell_cmd> =====`), exit code `rc`,

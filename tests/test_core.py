@@ -27,10 +27,14 @@ class TestCoreHelpers(unittest.TestCase):
     def test_embedded_rule_text_substitutes_prog_name(self):
         with mock.patch.object(sys, "argv", ["/usr/local/bin/ctx"]):
             text = self.core.embedded_rule_text()
+            btext = self.core.embedded_bundle_rule_text()
         self.assertIn("{{cmd:ctx}} --tree [DIR]", text)
         self.assertIn("{{cmd:ctx}} --list [pkg]", text)
         self.assertNotIn("{{cmd:context}}", text)
         self.assertNotIn("Bundle assembly:", text)
+        self.assertIn("{{cmd:ctx}} --trust", btext)
+        self.assertNotIn("{{cmd:context}}", btext)
+        self.assertIn("inherited_vars", btext)
 
     def test_cache_dir_path_precedence(self):
         with tempfile.TemporaryDirectory() as d:

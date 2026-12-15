@@ -39,15 +39,15 @@ def _seed_offline_rules_pkg(pkg_dir: Path) -> None:
         "agents/default.bundle": (
             "# Description: Default project rules\n"
             "bundle core\n"
-            "if os=linux\n"
+            "if .os=linux\n"
             "    rule os/linux\n"
-            "if os=macos\n"
+            "if .os=macos\n"
             "    rule os/macos\n"
-            "if vcs=git\n"
+            "if .vcs=git\n"
             "    rule vcs/git\n"
-            "if vcs=cvs\n"
+            "if .vcs=cvs\n"
             "    rule vcs/cvs\n"
-            "if role!=\n"
+            "if role\n"
             "    rule role/{{role:}}\n"
         ),
         "agents/core/start.md": "# Description: Start priority\n- Start priority, instruction self-audit & dates: Format dates as `{{chat_date_fmt:DD/MM/YYYY}}`; in files, commits, headers, and logs always use UTC with ISO `YYYY-MM-DD`.\n",
@@ -64,7 +64,7 @@ def _seed_offline_rules_pkg(pkg_dir: Path) -> None:
         "agents/stack/python-cli.md": "# Description: Python CLI rules\n- Python CLI engineering invariants: Python {{py_min:3.9}}+ compatibility.\n",
         "agents/release/single-file-build.md": "# Description: Single-file build\n- Single-file build from modular `src/`: Edit source modules under `src/`.\n",
         "agents/context.md": "# Description: Bundler rule\n- Context bundler & rules engine (`context`): Use `--tree` and `--list`.\n",
-        "agents/context.bundle": "# Description: On-demand context instructions\nrule vitalio/context-bundle:context\nif role!=\n    export role\nif role=design\n    cmd context --list\n",
+        "agents/context.bundle": "# Description: On-demand context instructions\nrule vitalio/context-bundle:context\nif role\n    export role\nif role=design\n    cmd context --list\n",
         "agents/todo-md.md": "# Description: Task tracker rule\n- Task management (`todo`): Manage `TODO.md`.\n",
         "agents/todo-md.bundle": "# Description: On-demand todo-md bundle\nrule vitalio/todo-md:todo-md\n",
     }

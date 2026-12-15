@@ -28,7 +28,7 @@ class TestUpstream(AgentsBundleTestCase):
         self.assertNotIn("Bundle-Expose:", up.stdout)
         (self.tmp / ".context.bundle").write_text(
             "bundle vitalio/agents-rules:core\n"
-            "if context_bundle.task!=\n"
+            "if context_bundle.task\n"
             "    let task={{vitalio.context_bundle.task:}}\n"
             "    export task\n"
             "cmd echo down_cmd\n",
@@ -111,13 +111,13 @@ class TestUpstream(AgentsBundleTestCase):
             f"<!-- bundle:abc123:part {json.dumps(legacy_inc)} -->\nignored\n<!-- bundle:abc123:end -->\n"
         )
         (self.tmp / ".context.bundle").write_text(
-            "if todo_md.status=WIP,NEXT\n"
+            "if todo_md.status=WIP|NEXT\n"
             "    let role=work\n"
             "export role\n"
-            "if vitalio.todo_md.task!=\n"
+            "if vitalio.todo_md.task\n"
             "    let task={{todo_md.task:}}\n"
             "    export task\n"
-            "if todo_md.title!=\n"
+            "if todo_md.title\n"
             "    let title={{vitalio.todo_md.title:}}\n"
             "    export title\n"
             "if role=work\n"
@@ -251,7 +251,7 @@ class TestUpstream(AgentsBundleTestCase):
         adapters_dir.mkdir(parents=True, exist_ok=True)
         (adapters_dir / "todo-md.bundle").write_text(
             "let cmd=todo\n"
-            "if todo_md.dir!= todo_md.dir!={{.workdir:}}\n"
+            "if todo_md.dir and todo_md.dir!={{.workdir:}}\n"
             "    let cmd=todo -C {{todo_md.dir:}}\n"
             "rule vitalio/todo-md\n",
             encoding="utf-8",
@@ -284,9 +284,10 @@ class TestUpstream(AgentsBundleTestCase):
         r_diff = self._run([str(SCRIPT)], cwd=str(self.tmp), input=stdin_diff_dir)
         self._assert_ok(r_diff)
         self.assertIn(f"Bundle-Workdir: {target_repo.resolve()}\n", r_diff.stdout)
-        self.assertIn(f"Workdir: {target_repo.resolve()}\n", r_diff.stdout)
+        self.assertNotIn(f"\nWorkdir: {target_repo.resolve()}\n", r_diff.stdout)
         self.assertNotIn("Bundle-Mount:", r_diff.stdout)
         self.assertNotIn("/icious/injected/mount", r_diff.stdout)
+        self.assertIn("warning: ignored incoming root system header 'Bundle-Mount' on stdin", r_diff.stderr)
         self.assertIn(
             f"Run `todo -C {legacy_dir}` in `{target_repo.resolve()}` (spec `{target_repo.resolve()}`).",
             r_diff.stdout,
@@ -411,6 +412,75 @@ class TestUpstream(AgentsBundleTestCase):
                 todo_meta, todo_rendered = rule_frags[0]
                 self.assertEqual(todo_meta["chain"], expected_chain)
                 self.assertIn(f"Task management (`{expected_cmd}`): Piped body without disk package.", todo_rendered)
+
+    def test_unprefixed_workdir_not_intercepted_and_malformed_protocol_preamble_fails_fast(self):
+        other_repo = self.tmp / "unprefixed_other_repo"
+        other_repo.mkdir()
+        (other_repo / ".context.bundle").write_text("prompt wrong_repo_selected\n", encoding="utf-8")
+        (self.tmp / ".context.bundle").write_text(
+            "prompt cwd_selected wdir_var={{todo_md.workdir:none}} full_wdir={{vitalio.todo_md.workdir:none}}\n",
+            encoding="utf-8",
+        )
+
+        # Unprefixed Workdir: on stdin does NOT change working directory; it is only a Tier 3 producer header
+        stdin_unprefixed = (
+            "Bundle-Name: vitalio/todo-md\n"
+            f"Workdir: {other_repo}\n"
+            "Task: F51\n\n"
+            "Piped task body\n"
+        )
+        r_unpref = self._run([str(SCRIPT)], cwd=str(self.tmp), input=stdin_unprefixed)
+        self._assert_ok(r_unpref)
+        self.assertIn(f"Bundle-Workdir: {self.tmp.resolve()}\n", r_unpref.stdout)
+        self.assertNotIn("wrong_repo_selected", r_unpref.stdout)
+        self.assertIn(f"cwd_selected wdir_var={other_repo} full_wdir={other_repo}", r_unpref.stdout)
+
+        # Incoming Output-only Tier 2 Bundle-* headers emit warnings on stderr and are ignored
+        stdin_tier2 = (
+            "Bundle-Protocol: 1\n"
+            "Bundle-Name: vitalio/todo-md\n"
+            "Bundle-Mount: /tmp/bad_mount\n"
+            "Bundle-Pre-Run: echo bad_pre\n"
+            "Bundle-Post-Run: echo bad_post\n"
+            "Bundle-Custom: custom_ignored\n\n"
+            "Body\n"
+        )
+        r_t2 = self._run([str(SCRIPT)], cwd=str(self.tmp), input=stdin_tier2)
+        self._assert_ok(r_t2)
+        for h_name in ("Bundle-Mount", "Bundle-Pre-Run", "Bundle-Post-Run", "Bundle-Custom"):
+            self.assertIn(f"warning: ignored incoming root system header {h_name!r} on stdin", r_t2.stderr)
+            self.assertNotIn(f"{h_name}:", r_t2.stdout)
+
+        # Malformed protocol preamble lines (non-header before blank line, or \r / \0) fail fast
+        for case_name, bad_stdin, bad_line in (
+            (
+                "missing_blank_line_before_body",
+                "Bundle-Protocol: 1\nBundle-Name: vitalio/todo-md\nnot a header line\n\nPrompt\n",
+                "'not a header line'",
+            ),
+            (
+                "multiline_continuation_in_preamble",
+                "Bundle-Name: vitalio/todo-md\nTitle: line1\n  line2_continuation\n\nPrompt\n",
+                "'  line2_continuation'",
+            ),
+            (
+                "carriage_return_in_preamble",
+                "Bundle-Protocol: 1\r\nBundle-Name: vitalio/todo-md\n\nPrompt\n",
+                "'Bundle-Protocol: 1\\r'",
+            ),
+            (
+                "nul_byte_in_preamble",
+                "Bundle-Protocol: 1\nTask: F51\x00bad\n\nPrompt\n",
+                "'Task: F51\\x00bad'",
+            ),
+        ):
+            with self.subTest(malformed_preamble=case_name):
+                r_bad = self._run([str(SCRIPT)], cwd=str(self.tmp), input=bad_stdin)
+                self.assertNotEqual(r_bad.returncode, 0, msg=r_bad.stdout)
+                self.assertIn(
+                    f"malformed header line in protocol preamble on stdin: {bad_line}",
+                    r_bad.stderr,
+                )
 
 
 if __name__ == "__main__":

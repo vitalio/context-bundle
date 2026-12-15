@@ -10,8 +10,16 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-from src.header import AGENTS_MD_NAME, SPEC_FILE_NAME, VAR_NAME_PATTERN, VERSION
-from src.core import cache_dir_path, prog_name
+from src.header import (
+    AGENTS_MD_NAME,
+    EMBEDDED_BUNDLE_RULE_NAME,
+    EMBEDDED_RULE_NAME,
+    PRODUCER_NAME,
+    SPEC_FILE_NAME,
+    VAR_NAME_PATTERN,
+    VERSION,
+)
+from src.core import cache_dir_path, embedded_bundle_rule_text, embedded_rule_text, prog_name
 
 
 VAR_NAME_RE = re.compile(VAR_NAME_PATTERN)
@@ -49,30 +57,21 @@ def builtin_vars(
 ) -> dict[str, str]:
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
     sdir = (spec_dir if spec_dir is not None else wdir).resolve()
-    os_name = _detect_os_name()
-    vcs_name = _detect_vcs_name(wdir)
-    piped_val = "1" if piped else ""
     return {
-        ".os": os_name,
-        ".vcs": vcs_name,
-        ".piped": piped_val,
+        ".os": _detect_os_name(),
+        ".vcs": _detect_vcs_name(wdir),
+        ".piped": "1" if piped else "",
         ".workdir": str(wdir),
         ".dir": str(sdir),
-        "os": os_name,
-        "vcs": vcs_name,
-        "piped": piped_val,
     }
 
 
-def _sync_builtin_aliases(bvars: dict[str, str], overrides: dict[str, str]) -> dict[str, str]:
-    merged = {**bvars, **overrides}
-    for base in ("os", "vcs", "piped"):
-        dot_k = f".{base}"
-        if dot_k in overrides and base not in overrides:
-            merged[base] = overrides[dot_k]
-        elif base in overrides and dot_k not in overrides:
-            merged[dot_k] = overrides[base]
-    return merged
+def default_vars(
+    work_dir: Path | None = None,
+    piped: bool = False,
+    spec_dir: Path | None = None,
+) -> dict[str, str]:
+    return builtin_vars(work_dir=work_dir, piped=piped, spec_dir=spec_dir)
 
 
 def env_vars(prog: str | None = None) -> dict[str, str]:
@@ -96,12 +95,19 @@ def env_vars(prog: str | None = None) -> dict[str, str]:
     return out
 
 
-def _split_cond_values(expected: str) -> set[str]:
-    out: set[str] = set()
-    for part in expected.split("|"):
-        for sub in part.split(","):
-            out.add(sub.strip())
-    return out
+def _split_cond_values(expected: str, tok: str, cond_expr: str, prog: str) -> set[str]:
+    if "," in expected:
+        raise SystemExit(
+            f"{prog}: comma ',' is not supported in condition {tok!r} in 'if {cond_expr}'; "
+            f"use '|' to separate values (e.g. '{tok.replace(',', '|')}')"
+        )
+    parts = [part.strip() for part in expected.split("|")]
+    if any(not p for p in parts):
+        raise SystemExit(
+            f"{prog}: empty value in condition {tok!r} in 'if {cond_expr}'; "
+            f"use '|' between non-empty values"
+        )
+    return set(parts)
 
 
 def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[str, str, set[str]]]]:
@@ -130,23 +136,38 @@ def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[st
             expect_pred = True
             last_op = tok
             continue
+        if not expect_pred:
+            raise SystemExit(
+                f"{prog}: missing 'and' or 'or' before {tok!r} in 'if {cond_expr}'"
+            )
         if "!=" in tok:
             k, expected = tok.split("!=", 1)
+            k_clean = k.strip()
+            if not expected.strip():
+                raise SystemExit(
+                    f"{prog}: empty comparison {tok!r} is not supported in 'if {cond_expr}'; "
+                    f"use unary 'if {k_clean}'"
+                )
             op = "!="
-            allowed = _split_cond_values(expected)
+            allowed = _split_cond_values(expected, tok, cond_expr, prog)
         elif "=" in tok:
             k, expected = tok.split("=", 1)
+            k_clean = k.strip()
+            if not expected.strip():
+                raise SystemExit(
+                    f"{prog}: empty comparison {tok!r} is not supported in 'if {cond_expr}'; "
+                    f"use unary 'if !{k_clean}'"
+                )
             op = "="
-            allowed = _split_cond_values(expected)
+            allowed = _split_cond_values(expected, tok, cond_expr, prog)
         elif tok.startswith("!"):
-            k = tok[1:]
+            k_clean = tok[1:].strip()
             op = "="
             allowed = {""}
         else:
-            k = tok
+            k_clean = tok.strip()
             op = "!="
             allowed = {""}
-        k_clean = k.strip()
         if not VAR_NAME_RE.fullmatch(k_clean):
             raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in condition {cond_expr!r}")
         cur_clause.append((op, k_clean, allowed))
@@ -617,6 +638,33 @@ def _load_package_from_dir(
     return dict(sorted(rules.items())), dict(sorted(bundles.items()))
 
 
+def _embedded_producer_rules() -> dict[str, tuple[str, str]]:
+    return {
+        EMBEDDED_BUNDLE_RULE_NAME: _parse_md_text(
+            embedded_bundle_rule_text(), EMBEDDED_BUNDLE_RULE_NAME
+        ),
+        EMBEDDED_RULE_NAME: _parse_md_text(
+            embedded_rule_text(), EMBEDDED_RULE_NAME
+        ),
+    }
+
+
+def _is_embedded_producer_pkg(pkg_id: str, work_dir: Path | None = None) -> bool:
+    s = pkg_id.strip()
+    if not s or _is_url_spec(s):
+        return False
+    if _is_local_path_spec(s) or Path(s).is_absolute():
+        base = (work_dir if work_dir is not None else Path.cwd()).resolve()
+        cand = Path(s).expanduser()
+        cand = cand.resolve() if cand.is_absolute() else (base / cand).resolve()
+        return (cand / "build.py").is_file() and (cand / "src" / "header.py").is_file()
+    try:
+        repo_part, _ = _split_pkg_ref(s, prog_name())
+    except SystemExit:
+        return False
+    return repo_part.lower() == PRODUCER_NAME
+
+
 URL_ORIGIN_SUFFIX = ".origin"
 _REFRESHED: set[str] = set()
 
@@ -744,6 +792,12 @@ def _get_package_catalog(
     dict[str, tuple[str, str]],
     dict[str, tuple[str, str]],
 ]:
+    if _is_embedded_producer_pkg(pkg_id, work_dir=work_dir):
+        pkg_dir = _locate_existing_pkg_dir(pkg_id, work_dir=work_dir)
+        rules_d, bundles_d = _load_package_from_dir(pkg_dir) if pkg_dir is not None else ({}, {})
+        for ek, ev in _embedded_producer_rules().items():
+            rules_d.setdefault(ek, ev)
+        return dict(sorted(rules_d.items())), bundles_d
     pkg_dir = _resolve_package_dir(pkg_id, work_dir=work_dir, refresh=refresh)
     return _load_package_from_dir(pkg_dir)
 
@@ -988,7 +1042,7 @@ def _match_rule_in_dict(
 
 
 def _is_invariant_condition_var(var_name: str, dynamic_vars: set[str] | None = None) -> bool:
-    return var_name in (".os", ".vcs", ".workdir", ".dir", "os", "vcs") and (
+    return var_name in (".os", ".vcs", ".workdir", ".dir") and (
         dynamic_vars is None or var_name not in dynamic_vars
     )
 
@@ -1018,7 +1072,7 @@ def _rule_template_is_invariant(
     dyn = dynamic_vars or set()
     for m in RULE_VAR_RE.finditer(raw_body):
         k = m.group(1)
-        if k in (".piped", "role", "task", "title", "piped") or k in dyn:
+        if k in (".piped", "role", "task", "title") or k in dyn:
             return False
         if "." in k and not k.startswith("."):
             return False
@@ -1250,7 +1304,7 @@ def collect_directive_items(
     if excludes:
         raise SystemExit(f"{prog}: excludes are not supported: {excludes[0]!r}")
 
-    effective_vars = _sync_builtin_aliases(builtin_vars(work_dir, piped=piped), cli_vars or {})
+    effective_vars = {**builtin_vars(work_dir, piped=piped), **(cli_vars or {})}
     raw_target_spec = target_spec
     target_spec = _render_rule_vars(target_spec, effective_vars)
     base_chain = list(chain) if chain else []
@@ -1510,15 +1564,35 @@ def collect_directive_items(
                 if claimed_upstream_rules is not None:
                     claimed_upstream_rules.add(claimed_uid)
 
+    if rk is None and _is_embedded_producer_pkg(pkg_id, work_dir=work_dir):
+        emb_rules = _embedded_producer_rules()
+        emb_hit = _match_rule_in_dict(item_name, emb_rules, repo_shorthand=False)
+        if emb_hit is not None:
+            rk = emb_hit
+            raw_body = emb_rules[rk][1].strip()
+            if pkg_id == ".":
+                pkg_id = PRODUCER_NAME
+                repo_base = PRODUCER_NAME
+
     if rk is None:
-        pkg_dir = _resolve_package_dir(pkg_id, work_dir=work_dir, refresh=refresh)
-        rules_dict, _ = _load_package_from_dir(pkg_dir)
+        if _is_embedded_producer_pkg(pkg_id, work_dir=work_dir):
+            pkg_dir = _locate_existing_pkg_dir(pkg_id, work_dir=work_dir)
+            rules_dict = _load_package_from_dir(pkg_dir)[0] if pkg_dir is not None else {}
+            for ek, ev in _embedded_producer_rules().items():
+                rules_dict.setdefault(ek, ev)
+        else:
+            pkg_dir = _resolve_package_dir(pkg_id, work_dir=work_dir, refresh=refresh)
+            rules_dict, _ = _load_package_from_dir(pkg_dir)
 
         rk = _match_rule_in_dict(item_name, rules_dict, repo_shorthand=is_shorthand)
         if rk is not None:
             raw_body = rules_dict[rk][1].strip()
         else:
-            rel_match = None if is_shorthand else _resolve_package_rel_file(pkg_dir, raw_item, (".md",))
+            rel_match = (
+                None
+                if (is_shorthand or pkg_dir is None)
+                else _resolve_package_rel_file(pkg_dir, raw_item, (".md",))
+            )
             if rel_match is None:
                 avail_r = sorted(rules_dict.keys())
                 raise SystemExit(
@@ -1704,10 +1778,10 @@ def _referenced_packages_in_spec(spec_file: Path) -> list[str]:
 def cmd_list_rules(pkg_id: str | None = None, work_dir: Path | None = None) -> int:
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
     bvars = builtin_vars(wdir)
-    sys.stdout.write("Built-in variables (usable in 'if key=val' conditions and rule templates):\n")
-    sys.stdout.write(f"  {'.os (os)':<38}  Active operating system (linux, macos; current: {bvars['.os']!r})\n")
-    sys.stdout.write(f"  {'.vcs (vcs)':<38}  Detected repository VCS (git, cvs, or ''; current: {bvars['.vcs']!r})\n")
-    sys.stdout.write(f"  {'.piped (piped)':<38}  Set to '1' when stdin prompt text is present, else '' (current: {bvars['.piped']!r})\n")
+    sys.stdout.write("Built-in variables (usable in 'if' conditions and rule templates):\n")
+    sys.stdout.write(f"  {'.os':<38}  Active operating system (linux, macos; current: {bvars['.os']!r})\n")
+    sys.stdout.write(f"  {'.vcs':<38}  Detected repository VCS (git, cvs, or ''; current: {bvars['.vcs']!r})\n")
+    sys.stdout.write(f"  {'.piped':<38}  Set to '1' when stdin prompt text is present, else '' (current: {bvars['.piped']!r})\n")
     sys.stdout.write(f"  {'.workdir':<38}  Canonical resolved target Workdir (current: {bvars['.workdir']!r})\n")
     sys.stdout.write(f"  {'.dir':<38}  Canonical resolved root {SPEC_FILE_NAME} directory (current: {bvars['.dir']!r})\n")
     if pkg_id is not None:
@@ -1717,6 +1791,10 @@ def cmd_list_rules(pkg_id: str | None = None, work_dir: Path | None = None) -> i
 
     printed_any = False
     local_rules, local_bundles = _load_package_from_dir(wdir)
+    if _is_embedded_producer_pkg(".", work_dir=wdir):
+        for ek, ev in _embedded_producer_rules().items():
+            local_rules.setdefault(ek, ev)
+        local_rules = dict(sorted(local_rules.items()))
     if local_rules or local_bundles:
         _write_catalog_section("agents/", "", local_rules, local_bundles, include_empty_rules_header=False)
         printed_any = True

@@ -32,6 +32,9 @@ PRODUCER_NAME = "vitalio/context-bundle"
 EMBEDDED_RULE_CONTEXT = '# Description: Context bundler repository file tree and rule catalog inspection\n- Context bundler & rules engine (`{{cmd:context}}`):\n  - Repository file tree:\n    `{{cmd:context}} --tree [DIR] [-x DIR] [--max-lines N] [--max-tokens N]`\n    (use instead of `find`/`ls` for directory structure; pins `AGENTS.md`).\n  - Bundle authoring & catalog inspection: run `{{cmd:context}} --list [pkg]` to\n    inspect available bundles, rules, `.var` builtins, and `let` parameters\n    under `agents/`, and `{{cmd:context}} -h` for the `.bundle` directive\n    reference.\n'
 EMBEDDED_RULE_NAME = "context"
 EMBEDDED_RULE_ID = "vitalio/context-bundle:context"
+EMBEDDED_RULE_BUNDLE = '# Description: Declarative .context.bundle and .bundle directive language reference\n- Declarative `.context.bundle` & `.bundle` directive reference (`{{cmd:context}}`):\n  - Evaluation & comment stripping: blank lines and `#` comments are ignored;\n    root `workdir` / `header bundle-workdir` and exported session variables\n    resolve in Pass 1 (pre-pass) before content collection in Pass 2; `file`\n    and `cmd` fragments assemble in exact top-down declaration order.\n  - `bundle <owner>/<repo>[@<ref>][:<name|path>] [k=v ...]` (or `./path`,\n    `../path`, or `http(s)://` / `file://` URL): include a composite bundle\n    from `agents/` (`<repo>.bundle` or `default.bundle` for `<owner>/<repo>`,\n    `<domain>.bundle`, `<domain>/<domain>.bundle`, or `<domain>/default.bundle`\n    for `:<domain>`, or an explicit package-relative path). Relative targets\n    inside a URL bundle resolve against the parent bundle\'s base URL directory;\n    circular references fail fast.\n  - `rule <owner>/<repo>[@<ref>][:<name|path>...] [k=v ...]` (or `./path`,\n    `../path`, `<skill_dir>`, or URL): include one or more atomic `.md` rules\n    or `SKILL.md` files from `agents/` or `skills/` (`<repo>.md`, `default.md`,\n    or the sole rule in `agents/*.md` for package shorthand; comma-separated\n    `<pkg>:<r1>,<r2>` or space-separated `<pkg>:<r1> <r2>` sharing `<pkg>`;\n    strips leading `# Description:` or YAML `--- ... ---` frontmatter and\n    renders `{{var}}` / `{{var:default}}` placeholders).\n  - `file <path|glob|slice...>` or `file $(<cmd>)`: include space-separated\n    repository files, globs (`*`, `?`, `[`, `**`), 1-based inclusive line\n    slices (`path:START-END` or `path:LINE`), or command output. All `file`\n    directives in `.bundle` specs are confined to `.workdir` (rejecting paths,\n    globs, or symlinks outside the repository), and overlapping or whole-file\n    spans merge at first occurrence.\n  - `cmd <shell command>`: execute a command in `.workdir` and include its\n    output (`===== $ <cmd> =====`). Every `cmd`, `let <k>=$(<cmd>)`,\n    `file $(<cmd>)`, and root `header` across the root spec and any child or\n    external bundle requires a trusted `(realpath, sha256)` command-tree digest\n    via `{{cmd:context}} --trust`.\n  - `prompt <text>`: append text to the `===== Prompt =====` section.\n  - `let <name>=<value>` or `let <name>=$(<cmd>)`: set or rebind a lexically\n    scoped bundle-local variable. `inherited_vars` (from CLI `k=v`,\n    `CONTEXT_BUNDLE_VARS`, upstream pipe, parent bundle, or earlier sibling\n    `export`) are frozen on bundle entry and take precedence; any local\n    `<name> not in inherited_vars` can be rebound top-to-bottom within the\n    same bundle without leaking to parent/sibling bundles or output headers.\n  - `export <name...>`: promote variables to session scope in Pass 1 and emit\n    non-empty values as single-line `Title-Kebab-Case` context headers in the\n    output preamble. Exporting reserved `Bundle-*` headers or leading-dot\n    `.var` builtins is rejected.\n  - Root-only directives (valid only in root `.context.bundle`):\n    - `workdir <path>` (at most once; syntactic sugar for\n      `header bundle-workdir <path>`): resolve `<path>` relative to `.dir`,\n      switch `.workdir` (`wdir`) in Pass 1, and recompute `.vcs`.\n    - `mount <path...>` (repeatable; syntactic sugar for\n      `header bundle-mount <path...>`): resolve existing files or directories\n      relative to `.dir`, deduplicate in declaration order, and emit\n      `Bundle-Mount: <abs_1>, <abs_2>, ...`.\n    - `header <Key>[:] <Value>` (requires `{{cmd:context}} --trust`): set a\n      Tier 2 root system header (`Bundle-Workdir`, `Bundle-Mount`,\n      `Bundle-Pre-Run`, `Bundle-Post-Run`) or a Tier 3 context header\n      (overriding any `export` of the same normalized key), collapsing\n      `\n`/`\n`/`\x00` into single spaces. Reserved Tier 1 transport headers\n      (`Bundle-Protocol`, `Bundle-Boundary`, `Bundle-Name`, `Bundle-Command`)\n      and `header` directives in child/external bundles are ignored with a\n      warning on `stderr`.\n  - `if <cond>` / `elif <cond>` (or `else if <cond>`) / `else`: guard 4-space\n    indented blocks (no trailing `:`, no `endif`). Condition grammar:\n    - Unary predicates: `<key>` (non-empty) and `!<key>` (empty/unset); empty\n      `<key>=` and `<key>!=` comparisons are rejected.\n    - Value alternatives: `<key>=<v1>|<v2>` (`in`) and `<key>!=<v1>|<v2>`\n      (`not in`) using `|` as the sole separator (comma `,` in condition values\n      is rejected), with `{{var:default}}` interpolation per option.\n    - Boolean operators: explicit `and` and `or` (`and` binds tighter than\n      `or`; adjacent predicates without `and`/`or` are rejected).\n  - Read-only `.var` builtins & producer namespaces: `.os` (`linux`, `macos`),\n    `.vcs` (`git`, `cvs`, `""`), `.piped` (`"1"` when `stdin` has prompt text,\n    else `""`), `.workdir` (resolved target working directory), and `.dir`\n    (resolved root `.context.bundle` directory). Piped `stdin` preambles with\n    `Bundle-Name: <owner>/<repo>` namespace every non-`Bundle-*` header under\n    `<owner>.<repo>.<key>` and unambiguous `<repo>.<key>`.\n'
+EMBEDDED_BUNDLE_RULE_NAME = "bundle"
+EMBEDDED_BUNDLE_RULE_ID = "vitalio/context-bundle:bundle"
 PROTOCOL_VERSION = "1"
 RULES_HEADER = "===== Rules ====="
 PROMPT_HEADER = "===== Prompt ====="
@@ -103,7 +106,7 @@ HELP_SECTIONS = (
                 "Extra files to include; accepts globs (*, ?, [, **) and path:START-END or "
                 "path:LINE slices (1-based, inclusive)",
             ),
-            ("-C, --dir DIR", "Set working directory (default: piped Bundle-Workdir:/Workdir: or cwd)"),
+            ("-C, --dir DIR", "Set working directory (default: piped Bundle-Workdir: or cwd)"),
             (
                 "-b, --bundle TARGET",
                 "Load bundle (<owner>/<repo>[@ref][:<name>], ./path, or URL; repeatable; "
@@ -132,6 +135,56 @@ HELP_SECTIONS = (
         ),
     ),
     (
+        "Bundle Directives:",
+        (
+            (
+                "bundle <target> [k=v ...]",
+                "Include a composite bundle (<owner>/<repo>[@ref][:<name>], ./path, or URL)",
+            ),
+            (
+                "rule <target...> [k=v ...]",
+                "Include one or more rules (<pkg>[:<r1>,<r2> ...], ./path, or URL)",
+            ),
+            (
+                "file <path|glob|slice> | $(cmd)",
+                "Include repo files, globs (*, ?, [, **), path:START-END slices, or $(<cmd>) "
+                "(confined to .workdir; requires --trust for $(...))",
+            ),
+            (
+                "cmd <shell command>",
+                "Run a shell command in .workdir and capture stdout (requires --trust)",
+            ),
+            ("prompt <text>", "Append text to the Prompt section"),
+            (
+                "let <name>=<val> | $(<cmd>)",
+                "Set or rebind a bundle-local variable (caller/inherited_vars take precedence; "
+                "requires --trust for $(...))",
+            ),
+            (
+                "export <name...>",
+                "Promote variables to session scope (Pass 1) and emit non-empty Key: Value headers",
+            ),
+            (
+                "header <Key>[:] <Value>",
+                "Root-only: set a Tier 2 Bundle-* system header or Tier 3 context header "
+                "(requires --trust)",
+            ),
+            (
+                "workdir <path>",
+                "Root-only: set target working directory (.workdir) relative to .dir in Pass 1",
+            ),
+            (
+                "mount <path...>",
+                "Root-only: resolve paths relative to .dir and emit Bundle-Mount: <abs_1>, ...",
+            ),
+            (
+                "if <cond> / elif <cond> / else",
+                "4-space indented conditional blocks: unary <key> / !<key>, <key>=<v1>|<v2>, "
+                "<key>!=<v1>|<v2>, and / or, and read-only .os, .vcs, .piped, .workdir, .dir",
+            ),
+        ),
+    ),
+    (
         "Bundle Output Protocol:",
         (
             (
@@ -139,7 +192,7 @@ HELP_SECTIONS = (
                 "Emits Bundle-Command, Bundle-Name: vitalio/context-bundle, "
                 "Bundle-Boundary: <nonce>, Bundle-Protocol: 1, Bundle-Workdir: <path>, "
                 "optional Bundle-Mount: <path, ...> and root Bundle-* headers (via 'header'), "
-                "exported/root Key: Value headers (via 'export'/'header'), and Workdir: <path>",
+                "and single-line exported/root Key: Value context headers (via 'export'/'header')",
             ),
             (
                 "Fragment markers",
@@ -149,16 +202,17 @@ HELP_SECTIONS = (
             ),
             (
                 "Plain mode",
-                "--plain or CONTEXT_BUNDLE_PLAIN=1 omits transport Bundle-* headers and "
-                "fragment markers",
+                "--plain or CONTEXT_BUNDLE_PLAIN=1 omits transport and root system Bundle-* "
+                "headers and fragment markers",
             ),
             (
                 "Piped bundles",
-                "Piped stdin with Bundle-Boundary is unpacked: Bundle-Workdir (or Workdir) sets "
-                "the working directory; Bundle-Name: <producer> namespaces all non-Bundle-* "
-                "headers as <owner>.<repo>.<key> and unambiguous <repo>.<key> (rejecting "
-                "duplicate producers); upstream rule, file, cmd, and prompt fragments are merged "
-                "and re-wrapped; Bundle-Command is chained with ' | '",
+                "Piped stdin with Bundle-Boundary is unpacked: Bundle-Workdir sets the initial "
+                "working directory; Output-only Tier 2 Bundle-* headers on stdin are ignored "
+                "with a warning; Bundle-Name: <producer> namespaces all non-Bundle-* headers "
+                "(including Workdir:) as <owner>.<repo>.<key> and unambiguous <repo>.<key> "
+                "(rejecting duplicate producers and malformed protocol preambles); upstream "
+                "fragments are merged and Bundle-Command is chained with ' | '",
             ),
         ),
     ),
@@ -279,6 +333,17 @@ def embedded_rule_text() -> str:
         raw = EMBEDDED_RULE_CONTEXT
     else:
         src_rule = Path(__file__).resolve().parent.parent / "agents" / "context.md"
+        if not src_rule.is_file():
+            raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
+        raw = src_rule.read_text(encoding="utf-8")
+    return raw.replace("{{cmd:context}}", f"{{{{cmd:{prog_name()}}}}}")
+
+
+def embedded_bundle_rule_text() -> str:
+    if EMBEDDED_RULE_BUNDLE:
+        raw = EMBEDDED_RULE_BUNDLE
+    else:
+        src_rule = Path(__file__).resolve().parent.parent / "agents" / "bundle.md"
         if not src_rule.is_file():
             raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
         raw = src_rule.read_text(encoding="utf-8")
@@ -868,30 +933,21 @@ def builtin_vars(
 ) -> dict[str, str]:
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
     sdir = (spec_dir if spec_dir is not None else wdir).resolve()
-    os_name = _detect_os_name()
-    vcs_name = _detect_vcs_name(wdir)
-    piped_val = "1" if piped else ""
     return {
-        ".os": os_name,
-        ".vcs": vcs_name,
-        ".piped": piped_val,
+        ".os": _detect_os_name(),
+        ".vcs": _detect_vcs_name(wdir),
+        ".piped": "1" if piped else "",
         ".workdir": str(wdir),
         ".dir": str(sdir),
-        "os": os_name,
-        "vcs": vcs_name,
-        "piped": piped_val,
     }
 
 
-def _sync_builtin_aliases(bvars: dict[str, str], overrides: dict[str, str]) -> dict[str, str]:
-    merged = {**bvars, **overrides}
-    for base in ("os", "vcs", "piped"):
-        dot_k = f".{base}"
-        if dot_k in overrides and base not in overrides:
-            merged[base] = overrides[dot_k]
-        elif base in overrides and dot_k not in overrides:
-            merged[dot_k] = overrides[base]
-    return merged
+def default_vars(
+    work_dir: Path | None = None,
+    piped: bool = False,
+    spec_dir: Path | None = None,
+) -> dict[str, str]:
+    return builtin_vars(work_dir=work_dir, piped=piped, spec_dir=spec_dir)
 
 
 def env_vars(prog: str | None = None) -> dict[str, str]:
@@ -915,12 +971,19 @@ def env_vars(prog: str | None = None) -> dict[str, str]:
     return out
 
 
-def _split_cond_values(expected: str) -> set[str]:
-    out: set[str] = set()
-    for part in expected.split("|"):
-        for sub in part.split(","):
-            out.add(sub.strip())
-    return out
+def _split_cond_values(expected: str, tok: str, cond_expr: str, prog: str) -> set[str]:
+    if "," in expected:
+        raise SystemExit(
+            f"{prog}: comma ',' is not supported in condition {tok!r} in 'if {cond_expr}'; "
+            f"use '|' to separate values (e.g. '{tok.replace(',', '|')}')"
+        )
+    parts = [part.strip() for part in expected.split("|")]
+    if any(not p for p in parts):
+        raise SystemExit(
+            f"{prog}: empty value in condition {tok!r} in 'if {cond_expr}'; "
+            f"use '|' between non-empty values"
+        )
+    return set(parts)
 
 
 def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[str, str, set[str]]]]:
@@ -949,23 +1012,38 @@ def _parse_if_condition_clauses(cond_expr: str, prog: str) -> list[list[tuple[st
             expect_pred = True
             last_op = tok
             continue
+        if not expect_pred:
+            raise SystemExit(
+                f"{prog}: missing 'and' or 'or' before {tok!r} in 'if {cond_expr}'"
+            )
         if "!=" in tok:
             k, expected = tok.split("!=", 1)
+            k_clean = k.strip()
+            if not expected.strip():
+                raise SystemExit(
+                    f"{prog}: empty comparison {tok!r} is not supported in 'if {cond_expr}'; "
+                    f"use unary 'if {k_clean}'"
+                )
             op = "!="
-            allowed = _split_cond_values(expected)
+            allowed = _split_cond_values(expected, tok, cond_expr, prog)
         elif "=" in tok:
             k, expected = tok.split("=", 1)
+            k_clean = k.strip()
+            if not expected.strip():
+                raise SystemExit(
+                    f"{prog}: empty comparison {tok!r} is not supported in 'if {cond_expr}'; "
+                    f"use unary 'if !{k_clean}'"
+                )
             op = "="
-            allowed = _split_cond_values(expected)
+            allowed = _split_cond_values(expected, tok, cond_expr, prog)
         elif tok.startswith("!"):
-            k = tok[1:]
+            k_clean = tok[1:].strip()
             op = "="
             allowed = {""}
         else:
-            k = tok
+            k_clean = tok.strip()
             op = "!="
             allowed = {""}
-        k_clean = k.strip()
         if not VAR_NAME_RE.fullmatch(k_clean):
             raise SystemExit(f"{prog}: invalid variable name {k_clean!r} in condition {cond_expr!r}")
         cur_clause.append((op, k_clean, allowed))
@@ -1436,6 +1514,33 @@ def _load_package_from_dir(
     return dict(sorted(rules.items())), dict(sorted(bundles.items()))
 
 
+def _embedded_producer_rules() -> dict[str, tuple[str, str]]:
+    return {
+        EMBEDDED_BUNDLE_RULE_NAME: _parse_md_text(
+            embedded_bundle_rule_text(), EMBEDDED_BUNDLE_RULE_NAME
+        ),
+        EMBEDDED_RULE_NAME: _parse_md_text(
+            embedded_rule_text(), EMBEDDED_RULE_NAME
+        ),
+    }
+
+
+def _is_embedded_producer_pkg(pkg_id: str, work_dir: Path | None = None) -> bool:
+    s = pkg_id.strip()
+    if not s or _is_url_spec(s):
+        return False
+    if _is_local_path_spec(s) or Path(s).is_absolute():
+        base = (work_dir if work_dir is not None else Path.cwd()).resolve()
+        cand = Path(s).expanduser()
+        cand = cand.resolve() if cand.is_absolute() else (base / cand).resolve()
+        return (cand / "build.py").is_file() and (cand / "src" / "header.py").is_file()
+    try:
+        repo_part, _ = _split_pkg_ref(s, prog_name())
+    except SystemExit:
+        return False
+    return repo_part.lower() == PRODUCER_NAME
+
+
 URL_ORIGIN_SUFFIX = ".origin"
 _REFRESHED: set[str] = set()
 
@@ -1563,6 +1668,12 @@ def _get_package_catalog(
     dict[str, tuple[str, str]],
     dict[str, tuple[str, str]],
 ]:
+    if _is_embedded_producer_pkg(pkg_id, work_dir=work_dir):
+        pkg_dir = _locate_existing_pkg_dir(pkg_id, work_dir=work_dir)
+        rules_d, bundles_d = _load_package_from_dir(pkg_dir) if pkg_dir is not None else ({}, {})
+        for ek, ev in _embedded_producer_rules().items():
+            rules_d.setdefault(ek, ev)
+        return dict(sorted(rules_d.items())), bundles_d
     pkg_dir = _resolve_package_dir(pkg_id, work_dir=work_dir, refresh=refresh)
     return _load_package_from_dir(pkg_dir)
 
@@ -1807,7 +1918,7 @@ def _match_rule_in_dict(
 
 
 def _is_invariant_condition_var(var_name: str, dynamic_vars: set[str] | None = None) -> bool:
-    return var_name in (".os", ".vcs", ".workdir", ".dir", "os", "vcs") and (
+    return var_name in (".os", ".vcs", ".workdir", ".dir") and (
         dynamic_vars is None or var_name not in dynamic_vars
     )
 
@@ -1837,7 +1948,7 @@ def _rule_template_is_invariant(
     dyn = dynamic_vars or set()
     for m in RULE_VAR_RE.finditer(raw_body):
         k = m.group(1)
-        if k in (".piped", "role", "task", "title", "piped") or k in dyn:
+        if k in (".piped", "role", "task", "title") or k in dyn:
             return False
         if "." in k and not k.startswith("."):
             return False
@@ -2069,7 +2180,7 @@ def collect_directive_items(
     if excludes:
         raise SystemExit(f"{prog}: excludes are not supported: {excludes[0]!r}")
 
-    effective_vars = _sync_builtin_aliases(builtin_vars(work_dir, piped=piped), cli_vars or {})
+    effective_vars = {**builtin_vars(work_dir, piped=piped), **(cli_vars or {})}
     raw_target_spec = target_spec
     target_spec = _render_rule_vars(target_spec, effective_vars)
     base_chain = list(chain) if chain else []
@@ -2329,15 +2440,35 @@ def collect_directive_items(
                 if claimed_upstream_rules is not None:
                     claimed_upstream_rules.add(claimed_uid)
 
+    if rk is None and _is_embedded_producer_pkg(pkg_id, work_dir=work_dir):
+        emb_rules = _embedded_producer_rules()
+        emb_hit = _match_rule_in_dict(item_name, emb_rules, repo_shorthand=False)
+        if emb_hit is not None:
+            rk = emb_hit
+            raw_body = emb_rules[rk][1].strip()
+            if pkg_id == ".":
+                pkg_id = PRODUCER_NAME
+                repo_base = PRODUCER_NAME
+
     if rk is None:
-        pkg_dir = _resolve_package_dir(pkg_id, work_dir=work_dir, refresh=refresh)
-        rules_dict, _ = _load_package_from_dir(pkg_dir)
+        if _is_embedded_producer_pkg(pkg_id, work_dir=work_dir):
+            pkg_dir = _locate_existing_pkg_dir(pkg_id, work_dir=work_dir)
+            rules_dict = _load_package_from_dir(pkg_dir)[0] if pkg_dir is not None else {}
+            for ek, ev in _embedded_producer_rules().items():
+                rules_dict.setdefault(ek, ev)
+        else:
+            pkg_dir = _resolve_package_dir(pkg_id, work_dir=work_dir, refresh=refresh)
+            rules_dict, _ = _load_package_from_dir(pkg_dir)
 
         rk = _match_rule_in_dict(item_name, rules_dict, repo_shorthand=is_shorthand)
         if rk is not None:
             raw_body = rules_dict[rk][1].strip()
         else:
-            rel_match = None if is_shorthand else _resolve_package_rel_file(pkg_dir, raw_item, (".md",))
+            rel_match = (
+                None
+                if (is_shorthand or pkg_dir is None)
+                else _resolve_package_rel_file(pkg_dir, raw_item, (".md",))
+            )
             if rel_match is None:
                 avail_r = sorted(rules_dict.keys())
                 raise SystemExit(
@@ -2523,10 +2654,10 @@ def _referenced_packages_in_spec(spec_file: Path) -> list[str]:
 def cmd_list_rules(pkg_id: str | None = None, work_dir: Path | None = None) -> int:
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
     bvars = builtin_vars(wdir)
-    sys.stdout.write("Built-in variables (usable in 'if key=val' conditions and rule templates):\n")
-    sys.stdout.write(f"  {'.os (os)':<38}  Active operating system (linux, macos; current: {bvars['.os']!r})\n")
-    sys.stdout.write(f"  {'.vcs (vcs)':<38}  Detected repository VCS (git, cvs, or ''; current: {bvars['.vcs']!r})\n")
-    sys.stdout.write(f"  {'.piped (piped)':<38}  Set to '1' when stdin prompt text is present, else '' (current: {bvars['.piped']!r})\n")
+    sys.stdout.write("Built-in variables (usable in 'if' conditions and rule templates):\n")
+    sys.stdout.write(f"  {'.os':<38}  Active operating system (linux, macos; current: {bvars['.os']!r})\n")
+    sys.stdout.write(f"  {'.vcs':<38}  Detected repository VCS (git, cvs, or ''; current: {bvars['.vcs']!r})\n")
+    sys.stdout.write(f"  {'.piped':<38}  Set to '1' when stdin prompt text is present, else '' (current: {bvars['.piped']!r})\n")
     sys.stdout.write(f"  {'.workdir':<38}  Canonical resolved target Workdir (current: {bvars['.workdir']!r})\n")
     sys.stdout.write(f"  {'.dir':<38}  Canonical resolved root {SPEC_FILE_NAME} directory (current: {bvars['.dir']!r})\n")
     if pkg_id is not None:
@@ -2536,6 +2667,10 @@ def cmd_list_rules(pkg_id: str | None = None, work_dir: Path | None = None) -> i
 
     printed_any = False
     local_rules, local_bundles = _load_package_from_dir(wdir)
+    if _is_embedded_producer_pkg(".", work_dir=wdir):
+        for ek, ev in _embedded_producer_rules().items():
+            local_rules.setdefault(ek, ev)
+        local_rules = dict(sorted(local_rules.items()))
     if local_rules or local_bundles:
         _write_catalog_section("agents/", "", local_rules, local_bundles, include_empty_rules_header=False)
         printed_any = True
@@ -3078,6 +3213,7 @@ class PipedInput:
         self.bundle_name: str | None = None
         self.producers: list[str] = []
         self.fragments: list[tuple[dict[str, object], str]] = []
+        self.warnings: list[str] = []
 
     @property
     def has_prompt(self) -> bool:
@@ -3144,18 +3280,28 @@ def group_fragments(
 def parse_stdin_pipe(stdin_text: str) -> PipedInput:
     prog = prog_name()
     result = PipedInput()
-    raw = stdin_text.strip()
+    raw = stdin_text.strip(" \t\n")
     if not raw:
         return result
-    lines = raw.splitlines()
+    lines = raw.split("\n")
     preamble_items: list[tuple[str, str]] = []
     idx = 0
     while idx < len(lines):
         ln = lines[idx]
-        if not ln.strip():
+        if not ln.strip(" \t"):
+            if "\r" in ln or "\0" in ln:
+                if any(k.lower().startswith("bundle-") for k, _ in preamble_items):
+                    raise SystemExit(f"{prog}: malformed header line in protocol preamble on stdin: {ln!r}")
+                break
+            break
+        if "\r" in ln or "\0" in ln:
+            if any(k.lower().startswith("bundle-") for k, _ in preamble_items) or _HEADER_RE.match(ln):
+                raise SystemExit(f"{prog}: malformed header line in protocol preamble on stdin: {ln!r}")
             break
         hm = _HEADER_RE.fullmatch(ln)
         if not hm:
+            if any(k.lower().startswith("bundle-") for k, _ in preamble_items):
+                raise SystemExit(f"{prog}: malformed header line in protocol preamble on stdin: {ln!r}")
             break
         preamble_items.append((hm.group(1), hm.group(2).strip() if hm.group(2) is not None else ""))
         idx += 1
@@ -3166,15 +3312,13 @@ def parse_stdin_pipe(stdin_text: str) -> PipedInput:
         short_to_producers: dict[str, set[str]] = {}
         current_producer: str | None = None
         raw_vars: list[tuple[str | None, str, str]] = []
-        seen_bundle_workdir = False
 
         for k, v in preamble_items:
             kl = k.lower()
-            if kl == "bundle-workdir":
-                result.workdir = v
-                seen_bundle_workdir = True
-            elif kl == "bundle-mount":
+            if kl == "bundle-protocol":
                 continue
+            elif kl == "bundle-workdir":
+                result.workdir = v
             elif kl == "bundle-boundary":
                 result.boundary = v or None
             elif kl == "bundle-command":
@@ -3195,10 +3339,9 @@ def parse_stdin_pipe(stdin_text: str) -> PipedInput:
                     result.bundle_name = p_norm
                     current_producer = p_norm
             elif kl.startswith("bundle-"):
+                result.warnings.append(f"ignored incoming root system header {k!r} on stdin")
                 continue
             else:
-                if kl == "workdir" and not seen_bundle_workdir:
-                    result.workdir = v
                 if v:
                     raw_vars.append((current_producer, kl, v))
 
@@ -3369,6 +3512,10 @@ _RESERVED_TRANSPORT_HEADERS = frozenset(
 _HEADER_KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]*")
 
 
+def _sanitize_header_value(val: str) -> str:
+    return re.sub(r"[\r\n\0]+", " ", val).strip()
+
+
 def _parse_header_directive(raw_line: str, bundle_label: str, prog: str) -> tuple[str, str]:
     rest = raw_line[len("header") :].strip()
     if not rest:
@@ -3380,7 +3527,7 @@ def _parse_header_directive(raw_line: str, bundle_label: str, prog: str) -> tupl
     raw_key = parts[0]
     if raw_key.endswith(":"):
         raw_key = raw_key[:-1]
-    val = parts[1].strip() if len(parts) > 1 else ""
+    val = _sanitize_header_value(parts[1]) if len(parts) > 1 else ""
     if not raw_key or not _HEADER_KEY_RE.fullmatch(raw_key) or not val:
         raise SystemExit(
             f"{prog}: invalid header directive in {bundle_label}: {raw_line!r} "
@@ -4100,10 +4247,10 @@ def _parse_spec_pass(
             if sv and not active_vars.get(sk):
                 active_vars[sk] = sv
 
-    bvars = _sync_builtin_aliases(
-        builtin_vars(cur_wdir, piped=piped, spec_dir=eff_spec_dir),
-        active_vars,
-    )
+    bvars = {
+        **builtin_vars(cur_wdir, piped=piped, spec_dir=eff_spec_dir),
+        **active_vars,
+    }
     trust_state = root_trust_state if root_trust_state is not None else {}
     ast_nodes = parse_bundle_ast(text, prog)
 
@@ -4167,9 +4314,8 @@ def _parse_spec_pass(
         new_bvars = builtin_vars(cand_wdir, piped=piped, spec_dir=eff_spec_dir)
         bvars[".workdir"] = new_bvars[".workdir"]
         bvars[".dir"] = new_bvars[".dir"]
-        if ".vcs" not in caller_vars and "vcs" not in caller_vars:
+        if ".vcs" not in caller_vars:
             bvars[".vcs"] = new_bvars[".vcs"]
-            bvars["vcs"] = new_bvars["vcs"]
         if not prepass_only:
             entries.append(("workdir", str(cand_wdir), None, list(cur_chain)))
 
@@ -4999,10 +5145,10 @@ def _assemble_bundle(
         "files": [],
         "prompts": [],
     }
-    rule_vars = _sync_builtin_aliases(
-        builtin_vars(wdir, piped=piped, spec_dir=spec_dir),
-        session_vars,
-    )
+    rule_vars = {
+        **builtin_vars(wdir, piped=piped, spec_dir=spec_dir),
+        **session_vars,
+    }
 
     def normalize_rule_body(raw_body: str, name: str) -> str:
         return _render_rule_vars(_parse_md_text(raw_body, name)[1], rule_vars).strip()
@@ -5012,6 +5158,7 @@ def _assemble_bundle(
     claimed_upstream_rules: set[str] = set()
 
     if upstream is not None:
+        warnings.extend(upstream.warnings)
         up_groups, unknown_kinds = group_fragments(upstream.fragments)
         for unknown in unknown_kinds:
             warnings.append(f"ignored upstream fragment of unknown kind: {unknown}")
@@ -5045,13 +5192,12 @@ def _assemble_bundle(
         "role",
         "task",
         "title",
-        "piped",
         ".piped",
         *effective_cli_vars.keys(),
         *resolved_vars.keys(),
         *spec_exports,
         *(upstream.vars.keys() if upstream is not None else ()),
-    } - {".os", ".vcs", ".workdir", ".dir", "os", "vcs"}
+    } - {".os", ".vcs", ".workdir", ".dir"}
 
     spec_rules: list[tuple[str, str, str, list[str]]] = []
     rule_invariance: dict[str, bool] = {}
@@ -5260,42 +5406,46 @@ def _assemble_bundle(
 
     header_lines: list[str] = []
     if not plain:
-        cmd_line = shlex.join([prog, *raw_argv]) if raw_argv else prog
+        cmd_line = _sanitize_header_value(shlex.join([prog, *raw_argv]) if raw_argv else prog)
         if upstream is not None and upstream.command:
-            cmd_line = f"{upstream.command} | {cmd_line}"
+            cmd_line = f"{_sanitize_header_value(upstream.command)} | {cmd_line}"
         header_lines.extend(
             [
                 f"Bundle-Command: {cmd_line}",
                 f"Bundle-Name: {PRODUCER_NAME}",
                 f"Bundle-Boundary: {boundary}",
                 f"Bundle-Protocol: {PROTOCOL_VERSION}",
-                f"Bundle-Workdir: {wdir}",
+                f"Bundle-Workdir: {_sanitize_header_value(str(wdir))}",
             ]
         )
         if spec_mounts:
-            header_lines.append(f"Bundle-Mount: {', '.join(spec_mounts)}")
+            header_lines.append(
+                f"Bundle-Mount: {_sanitize_header_value(', '.join(spec_mounts))}"
+            )
         for hk, hv in spec_headers.items():
             if hk.startswith("Bundle-"):
-                header_lines.append(f"{hk}: {hv}")
+                clean_hv = _sanitize_header_value(hv)
+                if clean_hv:
+                    header_lines.append(f"{hk}: {clean_hv}")
     context_headers: dict[str, str] = {}
     for exp_key in spec_exports:
-        if exp_key == "workdir":
-            continue
-        val = session_vars.get(exp_key, "")
+        val = _sanitize_header_value(session_vars.get(exp_key, ""))
         if val != "":
             hdr_key = _normalize_header_name(exp_key)
             context_headers[hdr_key] = val
     for hk, hv in spec_headers.items():
-        if not hk.startswith("Bundle-") and hk != "Workdir":
-            if hk in context_headers:
-                del context_headers[hk]
-            context_headers[hk] = hv
+        if not hk.startswith("Bundle-"):
+            clean_hv = _sanitize_header_value(hv)
+            if clean_hv:
+                if hk in context_headers:
+                    del context_headers[hk]
+                context_headers[hk] = clean_hv
     for hk, hv in context_headers.items():
         header_lines.append(f"{hk}: {hv}")
-    workdir_hdr_val = spec_headers.get("Workdir", str(wdir))
-    header_lines.append(f"Workdir: {workdir_hdr_val}")
-    header = "\n".join(header_lines) + "\n"
-    blocks = [header, *section_blocks]
+    blocks: list[str] = []
+    if header_lines:
+        blocks.append("\n".join(header_lines) + "\n")
+    blocks.extend(section_blocks)
     return "\n".join(blocks), warnings
 
 
@@ -5537,6 +5687,13 @@ class _PackageCollector:
             return
         if "*" in pkg_id:
             raise self.fail(f"templated rule target {target!r} must name a package")
+        if _is_embedded_producer_pkg(pkg_id, work_dir=self.spec_dir):
+            emb_rules = _embedded_producer_rules()
+            if "*" in item:
+                if fnmatch.filter(emb_rules, item):
+                    return
+            elif _match_rule_in_dict(item, emb_rules, repo_shorthand=False) is not None:
+                return
         rule_dir = _resolve_package_dir(pkg_id, work_dir=self.spec_dir)
         rules, _ = _load_package_from_dir(rule_dir)
         if "*" in item:

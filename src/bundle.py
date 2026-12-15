@@ -49,7 +49,6 @@ from src.rules_engine import (
     _render_rule_vars,
     _resolve_bundle_context,
     _resolve_package_rel_file,
-    _sync_builtin_aliases,
     builtin_vars,
     collect_directive_items,
     env_vars,
@@ -131,6 +130,10 @@ _RESERVED_TRANSPORT_HEADERS = frozenset(
 _HEADER_KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]*")
 
 
+def _sanitize_header_value(val: str) -> str:
+    return re.sub(r"[\r\n\0]+", " ", val).strip()
+
+
 def _parse_header_directive(raw_line: str, bundle_label: str, prog: str) -> tuple[str, str]:
     rest = raw_line[len("header") :].strip()
     if not rest:
@@ -142,7 +145,7 @@ def _parse_header_directive(raw_line: str, bundle_label: str, prog: str) -> tupl
     raw_key = parts[0]
     if raw_key.endswith(":"):
         raw_key = raw_key[:-1]
-    val = parts[1].strip() if len(parts) > 1 else ""
+    val = _sanitize_header_value(parts[1]) if len(parts) > 1 else ""
     if not raw_key or not _HEADER_KEY_RE.fullmatch(raw_key) or not val:
         raise SystemExit(
             f"{prog}: invalid header directive in {bundle_label}: {raw_line!r} "
@@ -862,10 +865,10 @@ def _parse_spec_pass(
             if sv and not active_vars.get(sk):
                 active_vars[sk] = sv
 
-    bvars = _sync_builtin_aliases(
-        builtin_vars(cur_wdir, piped=piped, spec_dir=eff_spec_dir),
-        active_vars,
-    )
+    bvars = {
+        **builtin_vars(cur_wdir, piped=piped, spec_dir=eff_spec_dir),
+        **active_vars,
+    }
     trust_state = root_trust_state if root_trust_state is not None else {}
     ast_nodes = parse_bundle_ast(text, prog)
 
@@ -929,9 +932,8 @@ def _parse_spec_pass(
         new_bvars = builtin_vars(cand_wdir, piped=piped, spec_dir=eff_spec_dir)
         bvars[".workdir"] = new_bvars[".workdir"]
         bvars[".dir"] = new_bvars[".dir"]
-        if ".vcs" not in caller_vars and "vcs" not in caller_vars:
+        if ".vcs" not in caller_vars:
             bvars[".vcs"] = new_bvars[".vcs"]
-            bvars["vcs"] = new_bvars["vcs"]
         if not prepass_only:
             entries.append(("workdir", str(cand_wdir), None, list(cur_chain)))
 
@@ -1761,10 +1763,10 @@ def _assemble_bundle(
         "files": [],
         "prompts": [],
     }
-    rule_vars = _sync_builtin_aliases(
-        builtin_vars(wdir, piped=piped, spec_dir=spec_dir),
-        session_vars,
-    )
+    rule_vars = {
+        **builtin_vars(wdir, piped=piped, spec_dir=spec_dir),
+        **session_vars,
+    }
 
     def normalize_rule_body(raw_body: str, name: str) -> str:
         return _render_rule_vars(_parse_md_text(raw_body, name)[1], rule_vars).strip()
@@ -1774,6 +1776,7 @@ def _assemble_bundle(
     claimed_upstream_rules: set[str] = set()
 
     if upstream is not None:
+        warnings.extend(upstream.warnings)
         up_groups, unknown_kinds = group_fragments(upstream.fragments)
         for unknown in unknown_kinds:
             warnings.append(f"ignored upstream fragment of unknown kind: {unknown}")
@@ -1807,13 +1810,12 @@ def _assemble_bundle(
         "role",
         "task",
         "title",
-        "piped",
         ".piped",
         *effective_cli_vars.keys(),
         *resolved_vars.keys(),
         *spec_exports,
         *(upstream.vars.keys() if upstream is not None else ()),
-    } - {".os", ".vcs", ".workdir", ".dir", "os", "vcs"}
+    } - {".os", ".vcs", ".workdir", ".dir"}
 
     spec_rules: list[tuple[str, str, str, list[str]]] = []
     rule_invariance: dict[str, bool] = {}
@@ -2022,42 +2024,46 @@ def _assemble_bundle(
 
     header_lines: list[str] = []
     if not plain:
-        cmd_line = shlex.join([prog, *raw_argv]) if raw_argv else prog
+        cmd_line = _sanitize_header_value(shlex.join([prog, *raw_argv]) if raw_argv else prog)
         if upstream is not None and upstream.command:
-            cmd_line = f"{upstream.command} | {cmd_line}"
+            cmd_line = f"{_sanitize_header_value(upstream.command)} | {cmd_line}"
         header_lines.extend(
             [
                 f"Bundle-Command: {cmd_line}",
                 f"Bundle-Name: {PRODUCER_NAME}",
                 f"Bundle-Boundary: {boundary}",
                 f"Bundle-Protocol: {PROTOCOL_VERSION}",
-                f"Bundle-Workdir: {wdir}",
+                f"Bundle-Workdir: {_sanitize_header_value(str(wdir))}",
             ]
         )
         if spec_mounts:
-            header_lines.append(f"Bundle-Mount: {', '.join(spec_mounts)}")
+            header_lines.append(
+                f"Bundle-Mount: {_sanitize_header_value(', '.join(spec_mounts))}"
+            )
         for hk, hv in spec_headers.items():
             if hk.startswith("Bundle-"):
-                header_lines.append(f"{hk}: {hv}")
+                clean_hv = _sanitize_header_value(hv)
+                if clean_hv:
+                    header_lines.append(f"{hk}: {clean_hv}")
     context_headers: dict[str, str] = {}
     for exp_key in spec_exports:
-        if exp_key == "workdir":
-            continue
-        val = session_vars.get(exp_key, "")
+        val = _sanitize_header_value(session_vars.get(exp_key, ""))
         if val != "":
             hdr_key = _normalize_header_name(exp_key)
             context_headers[hdr_key] = val
     for hk, hv in spec_headers.items():
-        if not hk.startswith("Bundle-") and hk != "Workdir":
-            if hk in context_headers:
-                del context_headers[hk]
-            context_headers[hk] = hv
+        if not hk.startswith("Bundle-"):
+            clean_hv = _sanitize_header_value(hv)
+            if clean_hv:
+                if hk in context_headers:
+                    del context_headers[hk]
+                context_headers[hk] = clean_hv
     for hk, hv in context_headers.items():
         header_lines.append(f"{hk}: {hv}")
-    workdir_hdr_val = spec_headers.get("Workdir", str(wdir))
-    header_lines.append(f"Workdir: {workdir_hdr_val}")
-    header = "\n".join(header_lines) + "\n"
-    blocks = [header, *section_blocks]
+    blocks: list[str] = []
+    if header_lines:
+        blocks.append("\n".join(header_lines) + "\n")
+    blocks.extend(section_blocks)
     return "\n".join(blocks), warnings
 
 

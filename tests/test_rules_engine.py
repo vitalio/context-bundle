@@ -11,20 +11,18 @@ from tests.helpers import AgentsBundleTestCase, SCRIPT
 
 class TestRulesEngine(AgentsBundleTestCase):
     def test_builtin_vars_override_in_bundle(self):
-        for os_arg, vcs_arg in (("os=macos", "vcs=cvs"), (".os=macos", ".vcs=cvs")):
-            with self.subTest(os_arg=os_arg, vcs_arg=vcs_arg):
-                rp = self._run(
-                    [str(SCRIPT), "--bundle", "vitalio/agents-rules:default", os_arg, vcs_arg, "-v", "--plain"],
-                    cwd=str(self.tmp),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self._assert_ok(rp)
-                self.assertIn("if os=macos rule vitalio/agents-rules:os/macos -> agents/os/macos.md", rp.stdout)
-                self.assertIn("if vcs=cvs rule vitalio/agents-rules:vcs/cvs -> agents/vcs/cvs.md", rp.stdout)
-                self.assertNotIn("agents/os/linux.md", rp.stdout)
-                self.assertNotIn("agents/vcs/git.md", rp.stdout)
+        rp = self._run(
+            [str(SCRIPT), "--bundle", "vitalio/agents-rules:default", ".os=macos", ".vcs=cvs", "-v", "--plain"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self._assert_ok(rp)
+        self.assertIn("if .os=macos rule vitalio/agents-rules:os/macos -> agents/os/macos.md", rp.stdout)
+        self.assertIn("if .vcs=cvs rule vitalio/agents-rules:vcs/cvs -> agents/vcs/cvs.md", rp.stdout)
+        self.assertNotIn("agents/os/linux.md", rp.stdout)
+        self.assertNotIn("agents/vcs/git.md", rp.stdout)
 
         # Multi-target rule CLI (explicit, comma-separated, space-separated, multi-package) and exclude rejection
         for multi_args in (
@@ -137,8 +135,9 @@ class TestRulesEngine(AgentsBundleTestCase):
         )
         self._assert_ok(rl_pkg)
         self.assertIn("Built-in variables", rl_pkg.stdout)
-        self.assertIn("piped", rl_pkg.stdout)
-        self.assertIn("if os=linux rule os/linux", rl_pkg.stdout)
+        self.assertIn(".piped", rl_pkg.stdout)
+        self.assertNotIn(".os (os)", rl_pkg.stdout)
+        self.assertIn("if .os=linux rule os/linux", rl_pkg.stdout)
         self.assertIn("Bundles in 'vitalio/agents-rules'", rl_pkg.stdout)
         self.assertNotIn("os/auto", rl_pkg.stdout)
         self.assertNotIn("vcs/auto", rl_pkg.stdout)
@@ -823,7 +822,7 @@ class TestRulesEngine(AgentsBundleTestCase):
             (adapters_dir / "todo-md.bundle").write_text(
                 "# Description: Todo-md adapter\n"
                 "rule vitalio/todo-md\n"
-                "if role!=\n"
+                "if role\n"
                 "    rule role/{{role:}}\n",
                 encoding="utf-8",
             )
@@ -898,13 +897,15 @@ class TestRulesEngine(AgentsBundleTestCase):
         sub_dir = self.tmp / "sub_wdir"
         sub_dir.mkdir()
         bvars = mod.builtin_vars(sub_dir, piped=True, spec_dir=self.tmp)
+        self.assertEqual(set(bvars.keys()), {".os", ".vcs", ".piped", ".workdir", ".dir"})
+        self.assertEqual(mod.default_vars(sub_dir, piped=True, spec_dir=self.tmp), bvars)
         self.assertEqual(bvars[".workdir"], str(sub_dir.resolve()))
         self.assertEqual(bvars[".dir"], str(self.tmp.resolve()))
         self.assertEqual(bvars[".piped"], "1")
-        self.assertEqual(bvars["piped"], "1")
         self.assertIn(bvars[".os"], ("linux", "macos"))
-        self.assertEqual(bvars[".os"], bvars["os"])
-        self.assertEqual(bvars[".vcs"], bvars["vcs"])
+        self.assertNotIn("os", bvars)
+        self.assertNotIn("vcs", bvars)
+        self.assertNotIn("piped", bvars)
 
         # eval_if_condition interpolates {{var:default}} tokens before comparison
         vmap = {
@@ -912,8 +913,8 @@ class TestRulesEngine(AgentsBundleTestCase):
             "todo_md.dir": "/repo/other",
             "same_dir": "/repo/main",
         }
-        self.assertTrue(mod.eval_if_condition("todo_md.dir!= todo_md.dir!={{.workdir:}}", vmap))
-        self.assertFalse(mod.eval_if_condition("same_dir!= same_dir!={{.workdir:}}", vmap))
+        self.assertTrue(mod.eval_if_condition("todo_md.dir and todo_md.dir!={{.workdir:}}", vmap))
+        self.assertFalse(mod.eval_if_condition("same_dir and same_dir!={{.workdir:}}", vmap))
         self.assertTrue(mod.eval_if_condition("same_dir={{fallback_var:/repo/main}}", vmap))
 
         # collect_directive_items supports mutable local let rebinding and rejects readonly .var / child workdir & mount
@@ -924,7 +925,7 @@ class TestRulesEngine(AgentsBundleTestCase):
         )
         (pkg_dir / "agents" / "rebind_test.bundle").write_text(
             "let cmd=todo\n"
-            "if todo_md.dir!= todo_md.dir!={{.workdir:}}\n"
+            "if todo_md.dir and todo_md.dir!={{.workdir:}}\n"
             "    let cmd=todo -C {{todo_md.dir:}}\n"
             "rule rebind_test\n",
             encoding="utf-8",
@@ -1076,7 +1077,6 @@ class TestRulesEngine(AgentsBundleTestCase):
         self.assertTrue(mod.eval_if_condition("todo_md.status!=HOLD|DONE", vmap))
         self.assertFalse(mod.eval_if_condition("todo_md.status!=WIP|NEXT", vmap))
         self.assertTrue(mod.eval_if_condition("todo_md.status=HOLD|{{fallback_status:WIP}}", vmap))
-        self.assertTrue(mod.eval_if_condition("todo_md.dir!=|{{.workdir}}", vmap))
 
         # Boolean 'and' / 'or' precedence ('and' binds tighter than 'or')
         # False and False or True -> True
@@ -1096,20 +1096,25 @@ class TestRulesEngine(AgentsBundleTestCase):
             mod.eval_if_condition("todo_md.dir and todo_md.dir!={{.workdir}} and !.piped", vmap)
         )
 
-        # Transitional compatibility: comma-separated values, trailing =/!=, implicit space AND
-        self.assertTrue(mod.eval_if_condition("todo_md.status=WIP,NEXT role=", vmap))
-        self.assertTrue(mod.eval_if_condition("todo_md.dir!= todo_md.dir!={{.workdir}}", vmap))
-
-        # _cond_is_invariant with unary, pipe, and/or tokens
-        dyn = {"role", "task", ".piped", "piped", "todo_md.status"}
+        # _cond_is_invariant with unary, pipe, and/or tokens (dotless os/vcs are NOT invariant builtins)
+        dyn = {"role", "task", ".piped", "todo_md.status"}
         self.assertTrue(mod._cond_is_invariant(".os=linux|macos and .vcs=git|cvs", dyn))
         self.assertTrue(mod._cond_is_invariant(".vcs and !.os", dyn))
+        self.assertFalse(mod._cond_is_invariant("os=linux", dyn))
+        self.assertFalse(mod._cond_is_invariant("vcs=git", dyn))
         self.assertFalse(mod._cond_is_invariant("!.piped", dyn))
         self.assertFalse(mod._cond_is_invariant(".os=linux or role=work", dyn))
         self.assertFalse(mod._cond_is_invariant(".os={{role:linux}}", dyn))
 
-        # Syntax error checks for malformed boolean operators and variable names
+        # Syntax error checks for removed shims, malformed boolean operators, and variable names
         for bad_cond, expected_msg in (
+            ("todo_md.status=WIP,NEXT", "comma ',' is not supported in condition 'todo_md.status=WIP,NEXT'"),
+            ("todo_md.status!=WIP,NEXT", "use '|' to separate values (e.g. 'todo_md.status!=WIP|NEXT')"),
+            ("role=", "empty comparison 'role=' is not supported in 'if role='; use unary 'if !role'"),
+            ("role!=", "empty comparison 'role!=' is not supported in 'if role!='; use unary 'if role'"),
+            ("todo_md.dir todo_md.dir!={{.workdir}}", "missing 'and' or 'or' before 'todo_md.dir!={{.workdir}}'"),
+            ("role=work .os=linux", "missing 'and' or 'or' before '.os=linux'"),
+            ("role=work|plan|", "empty value in condition 'role=work|plan|'"),
             ("and role=work", "unexpected boolean operator 'and'"),
             ("or role=work", "unexpected boolean operator 'or'"),
             ("role=work and", "trailing boolean operator 'and'"),
@@ -1122,6 +1127,59 @@ class TestRulesEngine(AgentsBundleTestCase):
                 with self.assertRaises(SystemExit) as cm:
                     mod.eval_if_condition(bad_cond, vmap)
                 self.assertIn(expected_msg, str(cm.exception))
+
+    def test_embedded_bundle_rule_on_demand_offline_and_listing(self):
+        offline_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("CONTEXT_BUNDLE_LOCAL_PKG_DIR",)
+        }
+        # 1. --list vitalio/context-bundle works offline and lists both 'bundle' and 'context'
+        r_list = self._run(
+            [str(SCRIPT), "--list", "vitalio/context-bundle"],
+            cwd=str(self.tmp),
+            env=offline_env,
+        )
+        self._assert_ok(r_list)
+        self.assertIn("vitalio/context-bundle:bundle", r_list.stdout)
+        self.assertIn("vitalio/context-bundle:context", r_list.stdout)
+        self.assertIn("Declarative .context.bundle and .bundle directive language reference", r_list.stdout)
+
+        # 2. --rule vitalio/context-bundle:bundle works offline and substitutes custom prog_name
+        r_rule = self._run(
+            [str(SCRIPT), "--rule", "vitalio/context-bundle:bundle", "cmd=custom-ctx"],
+            cwd=str(self.tmp),
+            env=offline_env,
+        )
+        self._assert_ok(r_rule)
+        self.assertIn("Declarative `.context.bundle` & `.bundle` directive reference (`custom-ctx`):", r_rule.stdout)
+        self.assertIn("`custom-ctx --trust`", r_rule.stdout)
+        self.assertIn("`inherited_vars`", r_rule.stdout)
+
+        # 3. Default bundle build does NOT emit vitalio/context-bundle:bundle unless requested
+        (self.tmp / ".context.bundle").write_text("prompt just_default\n", encoding="utf-8")
+        r_def = self._run([str(SCRIPT)], cwd=str(self.tmp), env=offline_env)
+        self._assert_ok(r_def)
+        _, def_frags = self._extract_fragments(r_def.stdout)
+        def_rule_ids = [m["id"] for m, _ in def_frags if m["kind"] == "rule"]
+        self.assertEqual(def_rule_ids, ["vitalio/context-bundle:context"])
+
+        # 4. Explicit 'rule vitalio/context-bundle:bundle' includes it in Layer 1 and works with --compile offline
+        (self.tmp / ".context.bundle").write_text(
+            "rule vitalio/context-bundle:bundle\n"
+            "prompt with_bundle_rule\n",
+            encoding="utf-8",
+        )
+        r_comp = self._run([str(SCRIPT), "--compile", "-C", str(self.tmp)], cwd=str(self.tmp), env=offline_env)
+        self._assert_ok(r_comp)
+        r_built = self._run([str(SCRIPT)], cwd=str(self.tmp), env=offline_env)
+        self._assert_ok(r_built)
+        _, built_frags = self._extract_fragments(r_built.stdout)
+        built_rule_ids = [m["id"] for m, _ in built_frags if m["kind"] == "rule"]
+        self.assertEqual(
+            built_rule_ids,
+            ["vitalio/context-bundle:bundle", "vitalio/context-bundle:context"],
+        )
 
 
 class TestPackageOverlay(AgentsBundleTestCase):

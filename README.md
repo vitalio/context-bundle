@@ -130,7 +130,7 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | :--- | :--- |
 | `-p, --prompt TEXT` | Append prompt text to the Prompt section |
 | `FILE ...` | Extra files to include; accepts globs (`*`, `?`, `[`, `**`) and `path:START-END` or `path:LINE` slices (1-based, inclusive) |
-| `-C, --dir DIR` | Set working directory (default: piped `Bundle-Workdir:`/`Workdir:` or cwd) |
+| `-C, --dir DIR` | Set working directory (default: piped `Bundle-Workdir:` or cwd) |
 | `-b, --bundle TARGET` | Load bundle (`<owner>/<repo>[@ref][:<name>]`, `./path`, or URL; repeatable; standalone or overlaid after `-f FILE`) |
 | `-f, --file FILE` | Bundle source: `.context.bundle`, `AGENTS.md`, or a custom `.bundle` file (default: compiled `AGENTS.md` block, else `.context.bundle`; overlays `-b`/`--bundle`) |
 | `-v, --verbose` | Include rule provenance trace comments |
@@ -278,13 +278,16 @@ exact top-down declaration order:
   Python-style indented blocks without trailing colons or `endif`. Condition
   expressions support:
   - **Unary non-empty / empty predicates:** `if <key>` (true when `<key>` is
-    non-empty) and `if !<key>` (true when `<key>` is empty or unset).
+    non-empty) and `if !<key>` (true when `<key>` is empty or unset; trailing
+    empty comparisons `<key>=` and `<key>!=` are rejected).
   - **Pipe `|` value alternatives:** `<key>=<v1>|<v2>` (`in`) and
-    `<key>!=<v1>|<v2>` (`not in`), interpolating `{{var}}` and `{{var:default}}`
+    `<key>!=<v1>|<v2>` (`not in`) using `|` as the sole separator (comma `,` in
+    condition values is rejected), interpolating `{{var}}` and `{{var:default}}`
     placeholders per option (`{{var}}` defaults to `""`).
-  - **Boolean `and` / `or` operators:** standard precedence where `and` binds
-    tighter than `or` (for example
-    `if todo_md.status=WIP|NEXT and !role or mode=force`).
+  - **Boolean `and` / `or` operators:** explicit `and` or `or` between multiple
+    predicates with standard precedence where `and` binds tighter than `or`
+    (for example `if todo_md.status=WIP|NEXT and !role or mode=force`; adjacent
+    predicates without `and`/`or` are rejected).
   - **Leading-dot engine builtins (`.var`):** read-only `.os` (`linux` or
     `macos`), `.vcs` (`git`, `cvs`, or `""`), `.piped` (`"1"` when `stdin`
     carries prompt text, else `""`), `.workdir` (canonical target `Workdir`),
@@ -338,10 +341,11 @@ the assembled body sections (`===== Rules =====`,
      `Bundle-Mount: <abs_path_1>, <abs_path_2>, ...` (from root `mount` or
      `header bundle-mount`), and optional root `Bundle-Pre-Run` /
      `Bundle-Post-Run` (from root `header`).
-  3. **Context headers:** non-empty variables explicitly promoted via
-     `export <key...>` (or overridden via root `header <Key>: <Value>`) and
-     `Workdir: <path>`. Unexported variables stay internal to bundle execution
-     and never appear in the output preamble.
+  3. **Context headers:** single-line non-empty variables explicitly promoted
+     via `export <key...>` or set via root `header <Key>: <Value>` (with any
+     `\r`, `\n`, or `\0` characters collapsed into single spaces). Unexported
+     variables stay internal to bundle execution and never appear in the output
+     preamble.
   Full wire protocol specification: [docs/protocol.md](docs/protocol.md).
 - **Canonical 4-kind JSON fragment markers:** Each emitted rule, file section,
   command section, and prompt block is wrapped in single-line HTML comment
@@ -359,29 +363,31 @@ the assembled body sections (`===== Rules =====`,
   for root directives and CLI inputs, or ordered inclusion path of bundle
   specifiers), and `rc` / `ms` (for `cmd`).
 - **Plain output (`--plain`):** Pass `--plain` or set `CONTEXT_BUNDLE_PLAIN=1`
-  to omit transport `Bundle-*` headers and JSON fragment markers when plain
-  Markdown/text output is requested.
+  to omit transport and root system `Bundle-*` headers and JSON fragment
+  markers when plain Markdown/text output is requested.
 - **Piped `stdin` preambles, producer namespaces, and empty FIFO guard:** When
-  `stdin` is piped, leading `Key: Value` preamble headers (terminated by a
-  blank line or EOF) are parsed automatically: `Bundle-Workdir:` (with fallback
-  to legacy `Workdir:` on `stdin`) selects the initial working directory unless
-  overridden by `-C`/`--dir` or a root `workdir` / `header bundle-workdir`
-  directive, any incoming `Bundle-Mount:`, `Bundle-Pre-Run:`, `Bundle-Post-Run:`,
-  or other non-transport `Bundle-*` header on `stdin` is ignored, and when
-  `Bundle-Name: <owner>/<repo>` (or `<producer>`) is present, `/` is normalized
-  to `.` and `-` to `_` so every non-`Bundle-*` header (including `Dir` or
-  `Workdir`) populates both `<owner>.<repo>.<key_lower>` (for example
-  `vitalio.todo_md.task`, `vitalio.todo_md.dir`) and the unambiguous short
-  alias `<repo>.<key_lower>` (`todo_md.task`, `todo_md.dir`,
-  `todo_md.prefix`, `todo_md.status`, `todo_md.title`,
-  `todo_md.role`) while rejecting duplicate producer names in the same
-  pipeline. A single-token body sets `task=<ID>` (or `<producer>.task=<ID>`),
-  any remaining body text is prepended to the prompt, and built-in `.piped=1` (legacy alias `piped=1`) is
-  exposed when `stdin` prompt text is present so bundles can guard duplicate
-  output with `if .piped!=1`. When `stdin` is an actual pipe (FIFO) that
-  delivers empty input, `context` writes an error to `stderr` and exits `2`
-  before running any directives; non-FIFO non-TTY `stdin` such as `/dev/null`
-  is still accepted.
+  `stdin` is piped, leading single-line `Key: Value` preamble headers
+  (terminated by a blank line or EOF; rejecting `\r`, `\0`, or malformed lines
+  inside a `Bundle-*` protocol preamble) are parsed automatically:
+  `Bundle-Workdir:` selects the initial working directory unless overridden by
+  `-C`/`--dir` or a root `workdir` / `header bundle-workdir` directive, any
+  incoming `Output only` Tier 2 `Bundle-*` header (`Bundle-Mount`,
+  `Bundle-Pre-Run`, `Bundle-Post-Run`, or other `Bundle-*` headers) on `stdin`
+  is ignored with a warning on `stderr`, and when `Bundle-Name: <owner>/<repo>`
+  (or `<producer>`) is present, `/` is normalized to `.` and `-` to `_` so
+  every non-`Bundle-*` header (including `Dir` or unprefixed `Workdir`)
+  populates both `<owner>.<repo>.<key_lower>` (for example
+  `vitalio.todo_md.task`, `vitalio.todo_md.dir`, `vitalio.todo_md.workdir`) and
+  the unambiguous short alias `<repo>.<key_lower>` (`todo_md.task`,
+  `todo_md.dir`, `todo_md.workdir`, `todo_md.prefix`, `todo_md.status`,
+  `todo_md.title`, `todo_md.role`) while rejecting duplicate producer names in
+  the same pipeline. A single-token body sets `task=<ID>` (or
+  `<producer>.task=<ID>`), any remaining body text is prepended to the prompt,
+  and built-in `.piped=1` is exposed when `stdin` prompt text is present so
+  bundles can guard duplicate output with `if !.piped`. When `stdin` is an
+  actual pipe (FIFO) that delivers empty input, `context` writes an error to
+  `stderr` and exits `2` before running any directives; non-FIFO non-TTY
+  `stdin` such as `/dev/null` is still accepted.
 - **Piped bundles (`context-bundle-protocol` v1):** When `stdin` declares
   `Bundle-Boundary: <nonce>`, the upstream bundle is unpacked instead of being
   treated as plain prompt text, and `Bundle-Command` is chained as
@@ -399,7 +405,10 @@ the assembled body sections (`===== Rules =====`,
   from `.context.bundle` in declaration order — including any package rule whose
   canonical ID matches a piped upstream rule body — followed by the embedded
   `vitalio/context-bundle:context` rule with chain
-  `["vitalio/context-bundle"]`) and Layer 2 (session- and role-conditional rules
+  `["vitalio/context-bundle"]`, while the embedded
+  `vitalio/context-bundle:bundle` directive authoring reference is resolved on
+  demand when explicitly requested via `rule vitalio/context-bundle:bundle`)
+  and Layer 2 (session- and role-conditional rules
   from `.context.bundle` in declaration order, followed by any remaining
   unreferenced upstream piped rules). `--init` creates a starter
   `.context.bundle` that uses `file AGENTS.md`.

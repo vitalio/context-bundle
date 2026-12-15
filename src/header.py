@@ -32,6 +32,9 @@ PRODUCER_NAME = "vitalio/context-bundle"
 EMBEDDED_RULE_CONTEXT = ""
 EMBEDDED_RULE_NAME = "context"
 EMBEDDED_RULE_ID = "vitalio/context-bundle:context"
+EMBEDDED_RULE_BUNDLE = ""
+EMBEDDED_BUNDLE_RULE_NAME = "bundle"
+EMBEDDED_BUNDLE_RULE_ID = "vitalio/context-bundle:bundle"
 PROTOCOL_VERSION = "1"
 RULES_HEADER = "===== Rules ====="
 PROMPT_HEADER = "===== Prompt ====="
@@ -103,7 +106,7 @@ HELP_SECTIONS = (
                 "Extra files to include; accepts globs (*, ?, [, **) and path:START-END or "
                 "path:LINE slices (1-based, inclusive)",
             ),
-            ("-C, --dir DIR", "Set working directory (default: piped Bundle-Workdir:/Workdir: or cwd)"),
+            ("-C, --dir DIR", "Set working directory (default: piped Bundle-Workdir: or cwd)"),
             (
                 "-b, --bundle TARGET",
                 "Load bundle (<owner>/<repo>[@ref][:<name>], ./path, or URL; repeatable; "
@@ -132,6 +135,56 @@ HELP_SECTIONS = (
         ),
     ),
     (
+        "Bundle Directives:",
+        (
+            (
+                "bundle <target> [k=v ...]",
+                "Include a composite bundle (<owner>/<repo>[@ref][:<name>], ./path, or URL)",
+            ),
+            (
+                "rule <target...> [k=v ...]",
+                "Include one or more rules (<pkg>[:<r1>,<r2> ...], ./path, or URL)",
+            ),
+            (
+                "file <path|glob|slice> | $(cmd)",
+                "Include repo files, globs (*, ?, [, **), path:START-END slices, or $(<cmd>) "
+                "(confined to .workdir; requires --trust for $(...))",
+            ),
+            (
+                "cmd <shell command>",
+                "Run a shell command in .workdir and capture stdout (requires --trust)",
+            ),
+            ("prompt <text>", "Append text to the Prompt section"),
+            (
+                "let <name>=<val> | $(<cmd>)",
+                "Set or rebind a bundle-local variable (caller/inherited_vars take precedence; "
+                "requires --trust for $(...))",
+            ),
+            (
+                "export <name...>",
+                "Promote variables to session scope (Pass 1) and emit non-empty Key: Value headers",
+            ),
+            (
+                "header <Key>[:] <Value>",
+                "Root-only: set a Tier 2 Bundle-* system header or Tier 3 context header "
+                "(requires --trust)",
+            ),
+            (
+                "workdir <path>",
+                "Root-only: set target working directory (.workdir) relative to .dir in Pass 1",
+            ),
+            (
+                "mount <path...>",
+                "Root-only: resolve paths relative to .dir and emit Bundle-Mount: <abs_1>, ...",
+            ),
+            (
+                "if <cond> / elif <cond> / else",
+                "4-space indented conditional blocks: unary <key> / !<key>, <key>=<v1>|<v2>, "
+                "<key>!=<v1>|<v2>, and / or, and read-only .os, .vcs, .piped, .workdir, .dir",
+            ),
+        ),
+    ),
+    (
         "Bundle Output Protocol:",
         (
             (
@@ -139,7 +192,7 @@ HELP_SECTIONS = (
                 "Emits Bundle-Command, Bundle-Name: vitalio/context-bundle, "
                 "Bundle-Boundary: <nonce>, Bundle-Protocol: 1, Bundle-Workdir: <path>, "
                 "optional Bundle-Mount: <path, ...> and root Bundle-* headers (via 'header'), "
-                "exported/root Key: Value headers (via 'export'/'header'), and Workdir: <path>",
+                "and single-line exported/root Key: Value context headers (via 'export'/'header')",
             ),
             (
                 "Fragment markers",
@@ -149,16 +202,17 @@ HELP_SECTIONS = (
             ),
             (
                 "Plain mode",
-                "--plain or CONTEXT_BUNDLE_PLAIN=1 omits transport Bundle-* headers and "
-                "fragment markers",
+                "--plain or CONTEXT_BUNDLE_PLAIN=1 omits transport and root system Bundle-* "
+                "headers and fragment markers",
             ),
             (
                 "Piped bundles",
-                "Piped stdin with Bundle-Boundary is unpacked: Bundle-Workdir (or Workdir) sets "
-                "the working directory; Bundle-Name: <producer> namespaces all non-Bundle-* "
-                "headers as <owner>.<repo>.<key> and unambiguous <repo>.<key> (rejecting "
-                "duplicate producers); upstream rule, file, cmd, and prompt fragments are merged "
-                "and re-wrapped; Bundle-Command is chained with ' | '",
+                "Piped stdin with Bundle-Boundary is unpacked: Bundle-Workdir sets the initial "
+                "working directory; Output-only Tier 2 Bundle-* headers on stdin are ignored "
+                "with a warning; Bundle-Name: <producer> namespaces all non-Bundle-* headers "
+                "(including Workdir:) as <owner>.<repo>.<key> and unambiguous <repo>.<key> "
+                "(rejecting duplicate producers and malformed protocol preambles); upstream "
+                "fragments are merged and Bundle-Command is chained with ' | '",
             ),
         ),
     ),

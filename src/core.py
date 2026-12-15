@@ -6,6 +6,7 @@ import textwrap
 from pathlib import Path
 
 from src.header import (
+    EMBEDDED_RULE_BUNDLE,
     EMBEDDED_RULE_CONTEXT,
     HELP_GAP,
     HELP_INDENT,
@@ -112,6 +113,17 @@ def embedded_rule_text() -> str:
         raw = EMBEDDED_RULE_CONTEXT
     else:
         src_rule = Path(__file__).resolve().parent.parent / "agents" / "context.md"
+        if not src_rule.is_file():
+            raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
+        raw = src_rule.read_text(encoding="utf-8")
+    return raw.replace("{{cmd:context}}", f"{{{{cmd:{prog_name()}}}}}")
+
+
+def embedded_bundle_rule_text() -> str:
+    if EMBEDDED_RULE_BUNDLE:
+        raw = EMBEDDED_RULE_BUNDLE
+    else:
+        src_rule = Path(__file__).resolve().parent.parent / "agents" / "bundle.md"
         if not src_rule.is_file():
             raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
         raw = src_rule.read_text(encoding="utf-8")

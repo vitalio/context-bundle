@@ -22,11 +22,11 @@ class TestBundle(AgentsBundleTestCase):
         (self.tmp / "extra.txt").write_text("extra content\n", encoding="utf-8")
         (self.tmp / ".context.bundle").write_text(
             "bundle vitalio/agents-rules:core lang=Spanish\n"
-            f"if os={cur_os}\n"
+            f"if .os={cur_os}\n"
             "    rule vitalio/agents-rules:os/linux\n"
-            f"if os={other_os}\n"
+            f"if .os={other_os}\n"
             "    rule vitalio/agents-rules:os/macos\n"
-            f"if os={cur_os}\n"
+            f"if .os={cur_os}\n"
             "    rule vitalio/agents-rules:stack/python-cli py_min=3.12\n"
             "cmd cat AGENTS.md\n"
             "cmd context --tree --max-lines 10\n"
@@ -62,8 +62,8 @@ class TestBundle(AgentsBundleTestCase):
         )
         self._assert_ok(rb_v)
         self.assertIn("# [bundle vitalio/agents-rules:core -> agents/core/start.md]", rb_v.stdout)
-        self.assertIn(f"# [if os={cur_os} rule vitalio/agents-rules:os/linux -> agents/os/linux.md]", rb_v.stdout)
-        self.assertIn(f"# [if os={cur_os} rule vitalio/agents-rules:stack/python-cli -> agents/stack/python-cli.md] (py_min=3.12)", rb_v.stdout)
+        self.assertIn(f"# [if .os={cur_os} rule vitalio/agents-rules:os/linux -> agents/os/linux.md]", rb_v.stdout)
+        self.assertIn(f"# [if .os={cur_os} rule vitalio/agents-rules:stack/python-cli -> agents/stack/python-cli.md] (py_min=3.12)", rb_v.stdout)
 
         # Verify direct URL rule and bundle loading
         url_rule = self.tmp / "custom_url_rule.md"
@@ -85,16 +85,16 @@ class TestBundle(AgentsBundleTestCase):
         inc_file.write_text(
             "# Description: Custom task flow bundle\n"
             "if role=plan\n"
-            "    if task=\n"
+            "    if !task\n"
             "        cmd echo all_tasks\n"
-            "    if task!=\n"
+            "    if task\n"
             "        cmd echo focused_task_{{task:}}\n"
             "    prompt Mode: PLANNING\n"
             "if role=execute\n"
-            "    if task=\n"
+            "    if !task\n"
             "        cmd echo all_tasks\n"
             "        prompt Mode: EXECUTION\n"
-            "    if task!=\n"
+            "    if task\n"
             "        cmd echo focused_task_{{task:}}\n"
             "        prompt Mode: EXECUTION ({{task:}})\n",
             encoding="utf-8",
@@ -437,7 +437,7 @@ class TestBundle(AgentsBundleTestCase):
         )
         self._trust(proj)
 
-        # Piped Key: Value preamble maps Workdir and non-transport headers to lowercase vars
+        # Piped Key: Value preamble maps Bundle-Workdir and non-transport headers to lowercase vars
         piped = (
             f"Bundle-Command: todo F18\n"
             f"Bundle-Boundary: nonce123\n"
@@ -446,10 +446,11 @@ class TestBundle(AgentsBundleTestCase):
             f"Title: Demo task title\n"
             f"Role: execute\n"
             f"Chat-Lang: Spanish\n"
-            f"Workdir: {proj}\n"
+            f"Bundle-Workdir: {proj}\n"
             f"\n"
-            f"# TODO.md:1\n"
-            f"- Details here\n"
+            '<!-- bundle:nonce123:part {"kind": "prompt", "chain": []} -->\n'
+            f"===== Prompt =====\n# TODO.md:1\n- Details here\n"
+            "<!-- bundle:nonce123:end -->\n"
         )
         r = self._run(
             [str(SCRIPT)],
@@ -460,7 +461,8 @@ class TestBundle(AgentsBundleTestCase):
             check=False,
         )
         self._assert_ok(r)
-        self.assertIn(f"Workdir: {proj.resolve()}\n", r.stdout)
+        self.assertIn(f"Bundle-Workdir: {proj.resolve()}\n", r.stdout)
+        self.assertNotIn(f"\nWorkdir: {proj.resolve()}\n", r.stdout)
         self.assertIn("Project: demo\n", r.stdout)
         self.assertIn("Bundle-Name: vitalio/context-bundle\n", r.stdout)
         self.assertIn("Task: F18\n", r.stdout)
@@ -489,33 +491,33 @@ class TestBundle(AgentsBundleTestCase):
         self.assertIn("Task: F99\n", r_vars.stdout)
         self.assertIn("Role: plan\n", r_vars.stdout)
 
-        # Piped Workdir with empty body or bare task ID
+        # Piped Bundle-Workdir with empty body or bare task ID
         r_empty = self._run(
             [str(SCRIPT)],
             cwd=str(self.tmp),
-            input=f"Workdir: {proj}\n",
+            input=f"Bundle-Workdir: {proj}\n",
             capture_output=True,
             text=True,
             check=False,
         )
         self._assert_ok(r_empty)
-        self.assertIn(f"Workdir: {proj.resolve()}\n", r_empty.stdout)
+        self.assertIn(f"Bundle-Workdir: {proj.resolve()}\n", r_empty.stdout)
         self.assertNotIn("===== Prompt =====", r_empty.stdout)
 
         r_bare_id = self._run(
             [str(SCRIPT)],
             cwd=str(self.tmp),
-            input=f"Workdir: {proj}\n\nF21\n",
+            input=f"Bundle-Workdir: {proj}\n\nF21\n",
             capture_output=True,
             text=True,
             check=False,
         )
         self._assert_ok(r_bare_id)
         self.assertIn("Task: F21\n", r_bare_id.stdout)
-        self.assertIn(f"Workdir: {proj.resolve()}\n", r_bare_id.stdout)
+        self.assertIn(f"Bundle-Workdir: {proj.resolve()}\n", r_bare_id.stdout)
         self.assertNotIn("===== Prompt =====", r_bare_id.stdout)
 
-        # Explicit -C/--dir takes priority over piped Workdir while preserving other headers
+        # Explicit -C/--dir takes priority over piped Bundle-Workdir while preserving other headers
         override_proj = self.tmp / "override_proj"
         override_proj.mkdir()
         (override_proj / "AGENTS.md").write_text("# Override Rules\n", encoding="utf-8")
@@ -529,17 +531,17 @@ class TestBundle(AgentsBundleTestCase):
         r_override = self._run(
             [str(SCRIPT), "-C", str(override_proj)],
             cwd=str(self.tmp),
-            input="Workdir: /nonexistent/ignored/path\nTask: F19\n\n# Body\n",
+            input="Bundle-Workdir: /nonexistent/ignored/path\nTask: F19\n\n# Body\n",
             capture_output=True,
             text=True,
             check=False,
         )
         self._assert_ok(r_override)
-        self.assertIn(f"Workdir: {override_proj.resolve()}\n", r_override.stdout)
+        self.assertIn(f"Bundle-Workdir: {override_proj.resolve()}\n", r_override.stdout)
         self.assertIn("# Override Rules", r_override.stdout)
         self.assertIn("Task: F19\n", r_override.stdout)
 
-        # Key: Value line without blank separator before non-header body stays in Prompt
+        # Key: Value line without Bundle-* and without blank separator before non-header body stays in Prompt
         r_note = self._run(
             [str(SCRIPT), "-C", str(proj)],
             cwd=str(self.tmp),
@@ -551,13 +553,13 @@ class TestBundle(AgentsBundleTestCase):
         self._assert_ok(r_note)
         self.assertIn("===== Prompt =====\nNote: keep this line\nMore prompt details\n", r_note.stdout)
 
-        # Builtin piped=1 is set only when stdin prompt text is present (and not emitted as header)
+        # Builtin .piped=1 is set only when stdin prompt text is present (and not emitted as header)
         piped_guard_proj = self.tmp / "piped_guard_proj"
         piped_guard_proj.mkdir()
         (piped_guard_proj / ".context.bundle").write_text(
-            "if piped!=1\n"
+            "if !.piped\n"
             "    cmd echo fetch_from_tracker\n"
-            "if piped=1\n"
+            "if .piped=1\n"
             "    cmd echo already_piped\n",
             encoding="utf-8",
         )
@@ -586,12 +588,12 @@ class TestBundle(AgentsBundleTestCase):
                     self.assertIn("fetch_from_tracker", rp.stdout)
                     self.assertNotIn("already_piped", rp.stdout)
 
-        # Missing, empty, or non-directory Workdir fails cleanly
+        # Missing, empty, or non-directory Bundle-Workdir fails cleanly
         missing = self.tmp / "does_not_exist"
         for label, args, stdin_val in [
             ("missing_cli", ["-C", str(missing)], None),
-            ("missing_piped", [], f"Workdir: {missing}\n"),
-            ("empty_piped", [], "Workdir:   \n"),
+            ("missing_piped", [], f"Bundle-Workdir: {missing}\n"),
+            ("empty_piped", [], "Bundle-Workdir:   \n"),
             ("file_not_dir", ["-C", str(proj / "note.txt")], None),
         ]:
             with self.subTest(case=label):
@@ -1066,7 +1068,8 @@ class TestBundle(AgentsBundleTestCase):
                 self.assertIn("Role: execute\n", r.stdout)
                 self.assertIn("Task: F23\n", r.stdout)
                 self.assertIn("Project-Id: demo\n", r.stdout)
-                self.assertIn(f"Workdir: {self.tmp.resolve()}\n", r.stdout)
+                self.assertNotIn("Bundle-Workdir:", r.stdout)
+                self.assertNotIn("Workdir:", r.stdout)
                 self.assertIn("===== Rules =====\n", r.stdout)
                 self.assertEqual(r.stdout.count("Start priority, instruction self-audit & dates:"), 1)
                 self.assertIn("===== $ printf 'sub_cmd_out\\n' =====\nsub_cmd_out\n", r.stdout)
@@ -1352,11 +1355,11 @@ class TestBundle(AgentsBundleTestCase):
         (self.tmp / "second.txt").write_text("SECOND_FILE\n", encoding="utf-8")
         adapter = self.tmp / "adapter.bundle"
         adapter.write_text(
-            "if todo_md.role!=\n"
+            "if todo_md.role\n"
             "    let role={{todo_md.role:}}\n"
             "else if todo_md.prefix=D\n"
             "    let role=design\n"
-            "elif todo_md.status=WIP,NEXT\n"
+            "elif todo_md.status=WIP|NEXT\n"
             "    let role=work\n"
             "else\n"
             "    let role=plan\n"
@@ -1543,7 +1546,7 @@ class TestBundle(AgentsBundleTestCase):
             r_piped_wdir = self._run(
                 [str(SCRIPT)],
                 cwd=str(self.tmp),
-                input=f"Workdir: {repo}\nTask: F41\n\n# Prompt\n",
+                input=f"Bundle-Workdir: {repo}\nTask: F41\n\n# Prompt\n",
             )
             self.assertNotEqual(r_piped_wdir.returncode, 0)
             self.assertIn(expected_hint, r_piped_wdir.stderr)
@@ -1692,13 +1695,13 @@ class TestBundle(AgentsBundleTestCase):
         (adapters_dir / "todo-md.bundle").write_text(
             "# Description: Todo-md adapter\n"
             "rule vitalio/todo-md\n"
-            "if todo_md.role!=\n"
+            "if todo_md.role\n"
             "    let role={{todo_md.role:}}\n"
-            "elif todo_md.status=WIP,NEXT\n"
+            "elif todo_md.status=WIP|NEXT\n"
             "    let role=work\n"
-            "if todo_md.task!=\n"
+            "if todo_md.task\n"
             "    let task={{todo_md.task:}}\n"
-            "if todo_md.title!=\n"
+            "if todo_md.title\n"
             "    let title={{todo_md.title:}}\n"
             "export role task title\n",
             encoding="utf-8",
@@ -1712,7 +1715,7 @@ class TestBundle(AgentsBundleTestCase):
             "rule core/start\n"
             "rule core/ssot\n"
             "rule core/lang lang=English\n"
-            "if role!=\n"
+            "if role\n"
             "    rule role/{{role:}}\n",
             encoding="utf-8",
         )
@@ -1800,11 +1803,11 @@ class TestBundle(AgentsBundleTestCase):
         (adapters_dir / "todo-md.bundle").write_text(
             "# Description: Todo-md adapter\n"
             "rule vitalio/todo-md\n"
-            "if todo_md.role!=\n"
+            "if todo_md.role\n"
             "    let role={{todo_md.role:}}\n"
-            "elif todo_md.status=WIP,NEXT\n"
+            "elif todo_md.status=WIP|NEXT\n"
             "    let role=work\n"
-            "if todo_md.task!=\n"
+            "if todo_md.task\n"
             "    let task={{todo_md.task:}}\n"
             "export role task\n",
             encoding="utf-8",
@@ -1823,13 +1826,13 @@ class TestBundle(AgentsBundleTestCase):
             "rule core/start\n"
             "rule core/ssot\n"
             "rule core/lang lang=English\n"
-            "if os=linux\n"
+            "if .os=linux\n"
             "    rule os/linux\n"
-            "if os=macos\n"
+            "if .os=macos\n"
             "    rule os/macos\n"
-            "if vcs=git\n"
+            "if .vcs=git\n"
             "    rule vcs/git\n"
-            "if role!=\n"
+            "if role\n"
             "    rule role/{{role:}}\n",
             encoding="utf-8",
         )
@@ -1978,7 +1981,7 @@ class TestBundle(AgentsBundleTestCase):
         r = self._run([str(SCRIPT), "extra.py"], cwd=str(ws_dir))
         self._assert_ok(r)
         self.assertIn(f"Bundle-Workdir: {target_repo.resolve()}\n", r.stdout)
-        self.assertIn(f"Workdir: {target_repo.resolve()}\n", r.stdout)
+        self.assertNotIn(f"\nWorkdir: {target_repo.resolve()}\n", r.stdout)
         self.assertIn(
             f"Bundle-Mount: {mount_dir_1.resolve()}, {mount_file_2.resolve()}\n",
             r.stdout,
@@ -1996,12 +1999,13 @@ class TestBundle(AgentsBundleTestCase):
             r.stdout,
         )
 
-        # --plain omits Bundle-Workdir and Bundle-Mount while keeping Workdir
+        # --plain omits Bundle-Workdir and Bundle-Mount and does not emit an unprefixed Workdir header
         r_plain = self._run([str(SCRIPT), "--plain"], cwd=str(ws_dir))
         self._assert_ok(r_plain)
         self.assertNotIn("Bundle-Workdir:", r_plain.stdout)
         self.assertNotIn("Bundle-Mount:", r_plain.stdout)
-        self.assertIn(f"Workdir: {target_repo.resolve()}\n", r_plain.stdout)
+        self.assertNotIn(f"Workdir: {target_repo.resolve()}\n", r_plain.stdout)
+        self.assertIn(f"Dyn-Pwd: {target_repo.resolve()}\n", r_plain.stdout)
 
         # Root header directive: normalization, Bundle-Pre-Run/Bundle-Post-Run, Bundle-Workdir/Bundle-Mount handlers,
         # variable interpolation, context header override, duplicate warnings, child/transport ignore warnings,
@@ -2092,13 +2096,26 @@ class TestBundle(AgentsBundleTestCase):
             r_hdr_ok.stderr,
         )
 
-        # --plain omits Bundle-Pre-Run / Bundle-Post-Run while keeping context headers (Role, X-Custom-Tag, Workdir)
+        # --plain omits Bundle-Pre-Run / Bundle-Post-Run while keeping context headers (Role, X-Custom-Tag)
         r_hdr_plain = self._run([str(SCRIPT), "--plain"], cwd=str(hdr_ws))
         self._assert_ok(r_hdr_plain)
         self.assertNotIn("Bundle-Pre-Run:", r_hdr_plain.stdout)
         self.assertNotIn("Bundle-Post-Run:", r_hdr_plain.stdout)
         self.assertIn("Role: work\n", r_hdr_plain.stdout)
         self.assertIn("X-Custom-Tag: tag_1\n", r_hdr_plain.stdout)
+
+        # Outgoing header and export values collapse \r, \n, and \0 into single spaces
+        mod = self._load_bundle_module()
+        sanitized_body, _ = mod.build_bundle(
+            work_dir=hdr_ws,
+            spec_text="export dirty_var\nheader X-Dirty-Hdr: {{dirty_hdr}}\nprompt clean\n",
+            cli_vars={
+                "dirty_var": "val1\nval2\r\nval3\0val4",
+                "dirty_hdr": "line1\r\nline2\0line3",
+            },
+        )
+        self.assertIn("Dirty-Var: val1 val2 val3 val4\n", sanitized_body)
+        self.assertIn("X-Dirty-Hdr: line1 line2 line3\n", sanitized_body)
 
         # --compile round-trip with header and upgraded if condition syntax carries trust and runs offline
         r_comp_hdr = self._run([str(SCRIPT), "--compile", "-C", str(hdr_ws)], cwd=str(hdr_ws))

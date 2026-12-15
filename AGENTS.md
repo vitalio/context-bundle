@@ -21,11 +21,15 @@ rules are loaded via `.context.bundle`.
   partitioned into Layer 1 (session- and role-invariant rules plus the embedded
   `vitalio/context-bundle:context` rule) ahead of Layer 2 (role- and
   session-conditional rules) to maximize prompt-cache prefix reuse.
-- Embedded rule boundary (`agents/context.md`): Keep the embedded rule
-  (`EMBEDDED_RULE_CONTEXT`, emitted as `vitalio/context-bundle:context`)
-  strictly scoped to in-session agent commands (`{{cmd:context}} --tree`,
-  `--list`, `-h`) without host pre-launch assembly pipelines, `--trust`, or
-  `--compile` flags.
+- Embedded rule boundary (`agents/context.md` vs `agents/bundle.md`): Keep the
+  always-injected Layer-1 rule (`agents/context.md`, `EMBEDDED_RULE_CONTEXT`,
+  emitted as `vitalio/context-bundle:context`) strictly scoped to in-session
+  agent commands (`{{cmd:context}} --tree`, `--list`, `-h`) without host
+  pre-launch assembly pipelines, `--trust`, or `--compile` flags, while
+  exporting the full `.context.bundle` / `.bundle` directive authoring
+  reference (`agents/bundle.md`, `EMBEDDED_RULE_BUNDLE`,
+  `vitalio/context-bundle:bundle`) strictly on demand when requested via a
+  `rule` directive.
 
 ## Cross-File Invariants
 
@@ -56,13 +60,14 @@ rules are loaded via `.context.bundle`.
 - Protocol & downstream decoupling: `docs/protocol.md` specifies strictly the
   `context-bundle-protocol` v1 wire format (3-tier header taxonomy: Transport
   `Bundle-Protocol`/`Bundle-Name`/`Bundle-Command`/`Bundle-Boundary`, Root
-  System `Bundle-Workdir`/`Bundle-Mount`/`Bundle-Pre-Run`/`Bundle-Post-Run`,
-  and Context `Key: Value` headers; unconditional `<owner>.<repo>.<key>` /
-  `<repo>.<key>` producer header namespacing on piped `stdin`; 4-kind JSON
-  fragment markers; and `--plain`), while `.bundle` directive syntax (`header`,
-  `workdir`, `mount`, `if`/`elif` conditions, `let` rebinding, and `.var`
-  engine builtins) is documented in `README.md` and `context -h`; never
-  hardcode `run-block` or `todo-md` internals.
+  System `Bundle-Workdir` (`Output / Input`) and `Output only`
+  `Bundle-Mount`/`Bundle-Pre-Run`/`Bundle-Post-Run`, and Context `Key: Value`
+  headers; single-line `<Key>: <Value>` preamble grammar without `\r`/`\n`/`\0`
+  and fail-fast preamble validation; unconditional `<owner>.<repo>.<key>` /
+  `<repo>.<key>` producer header namespacing on piped `stdin`; and 4-kind JSON
+  fragment markers) without CLI flags, environment variables, or `.bundle`
+  directive syntax, which are documented in `README.md`, `context -h`, and
+  `agents/bundle.md`; never hardcode `run-block` or `todo-md` internals.
 
 ## Package Independence & Compiled `AGENTS.md`
 

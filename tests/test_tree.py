@@ -52,7 +52,7 @@ class TestTree(AgentsBundleTestCase):
         p_dir = self.tmp / "pkg_repo" / "agents"
         p_dir.mkdir(parents=True, exist_ok=True)
         (p_dir / "default.bundle").write_text(
-            "# Description: Default\nrule core/ssot\nif role!=\n    rule role/{{role:}}\n",
+            "# Description: Default\nrule core/ssot\nif role\n    rule role/{{role:}}\n",
             encoding="utf-8",
         )
         env = {**os.environ, "CONTEXT_BUNDLE_LOCAL_PKG_DIR": str(self.tmp / "pkg_repo")}

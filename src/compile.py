@@ -11,7 +11,9 @@ from src.header import AGENTS_MD_NAME, SPEC_FILE_NAME
 from src.core import prog_name
 from src.rules_engine import (
     RULE_VAR_RE,
+    _embedded_producer_rules,
     _find_bundle_file_in_pkg,
+    _is_embedded_producer_pkg,
     _is_local_path_spec,
     _is_repo_shorthand_spec,
     _load_package_from_dir,
@@ -158,6 +160,13 @@ class _PackageCollector:
             return
         if "*" in pkg_id:
             raise self.fail(f"templated rule target {target!r} must name a package")
+        if _is_embedded_producer_pkg(pkg_id, work_dir=self.spec_dir):
+            emb_rules = _embedded_producer_rules()
+            if "*" in item:
+                if fnmatch.filter(emb_rules, item):
+                    return
+            elif _match_rule_in_dict(item, emb_rules, repo_shorthand=False) is not None:
+                return
         rule_dir = _resolve_package_dir(pkg_id, work_dir=self.spec_dir)
         rules, _ = _load_package_from_dir(rule_dir)
         if "*" in item:

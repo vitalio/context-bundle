@@ -27,7 +27,25 @@ class TestCLI(AgentsBundleTestCase):
         self.assertIn("-b, --bundle <target> [k=v]", rh.stdout)
         self.assertIn("-b, --bundle TARGET", rh.stdout)
         self.assertIn("--rule <pkg>[:<name...>] [k=v]", rh.stdout)
-        for needle in ("--compile [-f SPEC] [-C DIR]", "-f, --file FILE", "Bundle Commands:", "Maintenance Commands:", "Bundle-Mount: <path, ...>"):
+        for needle in (
+            "--compile [-f SPEC] [-C DIR]",
+            "-f, --file FILE",
+            "Bundle Commands:",
+            "Maintenance Commands:",
+            "Bundle Directives:",
+            "bundle <target> [k=v ...]",
+            "rule <target...> [k=v ...]",
+            "file <path|glob|slice> | $(cmd)",
+            "cmd <shell command>",
+            "prompt <text>",
+            "let <name>=<val> | $(<cmd>)",
+            "export <name...>",
+            "header <Key>[:] <Value>",
+            "workdir <path>",
+            "mount <path...>",
+            "if <cond> / elif <cond> / else",
+            "Bundle-Mount: <path, ...>",
+        ):
             with self.subTest(needle=needle):
                 self.assertEqual(rh.stdout.count(needle), 1)
         flat_help = " ".join(rh.stdout.split())
@@ -86,6 +104,7 @@ class TestCLI(AgentsBundleTestCase):
                     "Bundle Commands:",
                     "Maintenance Commands:",
                     "Options:",
+                    "Bundle Directives:",
                     "Bundle Output Protocol:",
                     "Environment:",
                 ):
