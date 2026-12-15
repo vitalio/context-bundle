@@ -988,14 +988,14 @@ def _parse_spec_pass(
                 for b_cond, b_trace, b_body in payload:  # type: ignore[misc]
                     if b_cond is None or eval_if_condition(b_cond, bvars, prog):
                         branch_conds = [*prior_conds, *([b_cond] if b_cond is not None else [])]
-                        branch_comb = " ".join(branch_conds) or "else"
+                        branch_comb = " and ".join(branch_conds) or "else"
                         exec_nodes(b_body, [*cond_stack, branch_comb if b_cond is None else b_trace])
                         break
                     if b_cond is not None:
                         prior_conds.append(b_cond)
                 continue
             raw_line = str(payload)
-            cond_expr = " ".join(c for c in cond_stack if c and c != "else") or None
+            cond_expr = " and ".join(c for c in cond_stack if c and c != "else") or None
             line = _render_rule_vars(raw_line, bvars).strip()
             if not line:
                 continue
@@ -1235,7 +1235,7 @@ def _parse_spec_pass(
                     runtime_state=rt_state,
                     live_session_vars=live_sess,
                 ):
-                    comb_cond = " ".join(c for c in (cond_expr, sub_cond) if c) or None
+                    comb_cond = " and ".join(c for c in (cond_expr, sub_cond) if c) or None
                     entries.append((sub_kind, sub_val, comb_cond, sub_chain))
                 cur_wdir = rt_state["wdir"]  # type: ignore[assignment]
                 for rk, rv in sub_resolved.items():

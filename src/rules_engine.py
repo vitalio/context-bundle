@@ -325,7 +325,7 @@ def strip_if_blocks_and_lines(raw_text: str, prog: str | None = None) -> list[tu
     def walk(nodes: list[tuple[str, object]], stack: list[str]) -> None:
         for kind, payload in nodes:
             if kind == "line":
-                comb = " ".join(c for c in stack if c) or None
+                comb = " and ".join(c for c in stack if c) or None
                 out.append((comb, str(payload)))
             elif kind == "if_chain":
                 for idx, (_cond, trace_c, body) in enumerate(payload):  # type: ignore[misc]
@@ -1350,7 +1350,7 @@ def collect_directive_items(
                     for b_cond, b_trace, b_body in payload:  # type: ignore[misc]
                         if b_cond is None or eval_if_condition(b_cond, local_vars, prog):
                             branch_conds = [*prior_conds, *([b_cond] if b_cond is not None else [])]
-                            branch_comb = " ".join(branch_conds) or "else"
+                            branch_comb = " and ".join(branch_conds) or "else"
                             exec_nodes(b_body, [*cond_stack, branch_comb if b_cond is None else b_trace])
                             break
                         if b_cond is not None:
@@ -1426,8 +1426,8 @@ def collect_directive_items(
                     **sub_vars,
                     **{k: v for k, v in (cli_vars or {}).items() if k in inherited_vars},
                 }
-                cond_s = " ".join(c for c in cond_stack if c and c != "else")
-                full_cond = " ".join(c for c in (cond_expr, cond_s) if c) or None
+                cond_s = " and ".join(c for c in cond_stack if c and c != "else")
+                full_cond = " and ".join(c for c in (cond_expr, cond_s) if c) or None
                 for sub_target in sub_targets:
                     step_label = f"if {cond_s} {sub_kind} {sub_target}" if cond_s else f"{sub_kind} {sub_target}"
                     if (

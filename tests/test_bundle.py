@@ -2586,5 +2586,58 @@ class TestCompiledSource(AgentsBundleTestCase):
         self.assertNotIn("\033[2K", r_bundle.stdout)
 
 
+    def test_nested_if_and_else_fallthrough_conditions_join_with_and(self):
+        (self.tmp / ".git").mkdir(exist_ok=True)
+        agents_dir = self.tmp / "agents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        (agents_dir / "child_lifecycle.bundle").write_text(
+            "# Description: Child lifecycle bundle\n"
+            "if role=work|design|review\n"
+            "    if lifecycle=1\n"
+            "        rule vitalio/agents-rules:vcs/git\n"
+            "if role=plan\n"
+            "    rule vitalio/agents-rules:role/plan\n"
+            "elif task=OTHER\n"
+            "    rule vitalio/agents-rules:role/audit\n"
+            "else\n"
+            "    if .vcs=git\n"
+            "        rule vitalio/agents-rules:core/lang\n",
+            encoding="utf-8",
+        )
+        (self.tmp / ".context.bundle").write_text(
+            "let role=work\n"
+            "let lifecycle=1\n"
+            "if .os!=windows\n"
+            "    if .vcs=git\n"
+            "        rule vitalio/agents-rules:core/ssot\n"
+            "if role=work|design|review\n"
+            "    if lifecycle=1\n"
+            "        bundle agents/child_lifecycle.bundle\n"
+            "prompt Nested if and else condition test\n",
+            encoding="utf-8",
+        )
+        r_build = self._run([str(SCRIPT)], cwd=str(self.tmp))
+        self._assert_ok(r_build)
+        _, frags = self._extract_fragments(r_build.stdout)
+        rule_ids = [m["id"] for m, _ in frags if m["kind"] == "rule"]
+        self.assertEqual(
+            rule_ids,
+            [
+                "vitalio/agents-rules:core/ssot",
+                "vitalio/context-bundle:context",
+                "vitalio/agents-rules:vcs/git",
+                "vitalio/agents-rules:core/lang",
+            ],
+        )
+
+        r_list = self._run([str(SCRIPT), "--list", str(self.tmp)], cwd=str(self.tmp))
+        self._assert_ok(r_list)
+        self.assertIn(
+            "if role=work|design|review and lifecycle=1 rule vitalio/agents-rules:vcs/git",
+            r_list.stdout,
+        )
+        self.assertIn("else and .vcs=git rule vitalio/agents-rules:core/lang", r_list.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

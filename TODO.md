@@ -1,4 +1,4 @@
-# 🎯 [NEXT] F51: Remove transitional if-condition syntax shims, reject stdin unprefixed Workdir and Tier 2 Bundle-* overrides, enforce fail-fast single-line preamble headers, keep docs/protocol.md purely wire-scoped, and export agents/bundle.md with Bundle Directives in -h — *Join nested if conditions and else branch_comb with 'and' across rules_engine.py and bundle.py*
+# 🔎 [REVIEW] F51: Remove transitional if-condition syntax shims, reject stdin unprefixed Workdir and Tier 2 Bundle-* overrides, enforce fail-fast single-line preamble headers, keep docs/protocol.md purely wire-scoped, and export agents/bundle.md with Bundle Directives in -h — *Joined nested if condition stacks and else fallthrough branch_comb with 'and' across rules_engine.py and bundle.py*
 
 - Depends on: F49 -> F50 -> B4
 - Bump: `MINOR`

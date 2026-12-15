@@ -1106,6 +1106,58 @@ class TestRulesEngine(AgentsBundleTestCase):
         self.assertFalse(mod._cond_is_invariant(".os=linux or role=work", dyn))
         self.assertFalse(mod._cond_is_invariant(".os={{role:linux}}", dyn))
 
+        # Nested if blocks and if/elif/else fallthrough joined with canonical "and"
+        nested_spec = (
+            "if role=work|design|review\n"
+            "    if lifecycle=1\n"
+            "        rule vitalio/agents-rules:vcs/git\n"
+            "if .os=linux\n"
+            "    if .vcs=git\n"
+            "        rule vitalio/agents-rules:core/ssot\n"
+            "if role=plan\n"
+            "    rule vitalio/agents-rules:role/plan\n"
+            "elif task=F99\n"
+            "    rule vitalio/agents-rules:role/audit\n"
+            "else\n"
+            "    rule vitalio/agents-rules:core/lang\n"
+        )
+        stripped = mod.strip_if_blocks_and_lines(nested_spec)
+        self.assertIn(
+            ("role=work|design|review and lifecycle=1", "rule vitalio/agents-rules:vcs/git"),
+            stripped,
+        )
+        self.assertIn(
+            (".os=linux and .vcs=git", "rule vitalio/agents-rules:core/ssot"),
+            stripped,
+        )
+        nested_bdir = self.tmp / "agents"
+        nested_bdir.mkdir(parents=True, exist_ok=True)
+        (nested_bdir / "nested_cond.bundle").write_text(
+            "# Description: Nested condition bundle\n" + nested_spec,
+            encoding="utf-8",
+        )
+        inv_map: dict[str, bool] = {}
+        collected = mod.collect_directive_items(
+            "bundle",
+            str(nested_bdir / "nested_cond.bundle"),
+            cli_vars={"role": "work", "lifecycle": "1", ".os": "linux", ".vcs": "git"},
+            work_dir=self.tmp,
+            dynamic_vars={"role", "lifecycle", "task"},
+            rule_invariance=inv_map,
+        )
+        collected_ids = [uid for uid, _p, _b, _c in collected]
+        self.assertEqual(
+            collected_ids,
+            [
+                "vitalio/agents-rules:vcs/git",
+                "vitalio/agents-rules:core/ssot",
+                "vitalio/agents-rules:core/lang",
+            ],
+        )
+        self.assertFalse(inv_map["vitalio/agents-rules:vcs/git"])
+        self.assertTrue(inv_map["vitalio/agents-rules:core/ssot"])
+        self.assertFalse(inv_map["vitalio/agents-rules:core/lang"])
+
         # Syntax error checks for removed shims, malformed boolean operators, and variable names
         for bad_cond, expected_msg in (
             ("todo_md.status=WIP,NEXT", "comma ',' is not supported in condition 'todo_md.status=WIP,NEXT'"),
