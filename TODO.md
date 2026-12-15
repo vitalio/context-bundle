@@ -1,4 +1,4 @@
-# 🎯 [NEXT] F51: Remove transitional if-condition syntax shims, reject stdin unprefixed Workdir and Tier 2 Bundle-* overrides, enforce fail-fast single-line preamble headers, keep docs/protocol.md purely wire-scoped, and export agents/bundle.md with Bundle Directives in -h — *changes requested: replace raw CR/LF/NUL bytes in agents/bundle.md with literal '\r'/'\n'/'\0' text and rebuild context*
+# 🔎 [REVIEW] F51: Remove transitional if-condition syntax shims, reject stdin unprefixed Workdir and Tier 2 Bundle-* overrides, enforce fail-fast single-line preamble headers, keep docs/protocol.md purely wire-scoped, and export agents/bundle.md with Bundle Directives in -h — *replaced raw CR/LF/NUL bytes in agents/bundle.md with literal '\r'/'\n'/'\0' text and rebuilt context*
 
 - Depends on: F49 -> F50 -> B4
 - Bump: `MINOR`

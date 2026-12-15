@@ -1207,6 +1207,9 @@ class TestRulesEngine(AgentsBundleTestCase):
         self.assertIn("Declarative `.context.bundle` & `.bundle` directive reference (`custom-ctx`):", r_rule.stdout)
         self.assertIn("`custom-ctx --trust`", r_rule.stdout)
         self.assertIn("`inherited_vars`", r_rule.stdout)
+        self.assertNotIn("\r", r_rule.stdout)
+        self.assertNotIn("\x00", r_rule.stdout)
+        self.assertIn("`\\r`/`\\n`/`\\0`", r_rule.stdout)
 
         # 3. Default bundle build does NOT emit vitalio/context-bundle:bundle unless requested
         (self.tmp / ".context.bundle").write_text("prompt just_default\n", encoding="utf-8")

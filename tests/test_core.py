@@ -35,6 +35,9 @@ class TestCoreHelpers(unittest.TestCase):
         self.assertIn("{{cmd:ctx}} --trust", btext)
         self.assertNotIn("{{cmd:context}}", btext)
         self.assertIn("inherited_vars", btext)
+        self.assertNotIn("\r", btext)
+        self.assertNotIn("\x00", btext)
+        self.assertIn("`\\r`/`\\n`/`\\0`", btext)
 
     def test_cache_dir_path_precedence(self):
         with tempfile.TemporaryDirectory() as d:
