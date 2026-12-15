@@ -2523,20 +2523,29 @@ class TestCompiledSource(AgentsBundleTestCase):
     def test_cmd_tty_progress_indicator_and_missing_dev_tty_fallback(self):
         mod = self._load_bundle_module()
 
-        # 1. Custom/fake tty_path receives dimmed progress before execution and clear sequence after completion
+        # 1. Custom/fake tty_path receives persistent dimmed newline-terminated log and streamed command stderr
         fake_tty = self.tmp / "progress_tty.log"
-        rc, out, ms = mod._run_cmd("printf clean_cmd_stdout", self.tmp, tty_path=fake_tty)
+        with mock.patch.object(sys, "argv", ["context"]):
+            rc, out, ms = mod._run_cmd(
+                "printf clean_cmd_stdout && printf 'streamed_cmd_stderr\\n' >&2",
+                self.tmp,
+                tty_path=fake_tty,
+            )
         self.assertEqual(rc, 0)
         self.assertEqual(out, "clean_cmd_stdout")
         self.assertGreaterEqual(ms, 0)
         tty_raw = fake_tty.read_text(encoding="utf-8")
-        self.assertIn("running $ printf clean_cmd_stdout ...", tty_raw)
-        self.assertIn("\033[2m", tty_raw)
-        self.assertIn("\033[2K", tty_raw)
+        self.assertIn(
+            "\033[2mcontext: $ printf clean_cmd_stdout && printf 'streamed_cmd_stderr\\n' >&2\033[0m\n",
+            tty_raw,
+        )
+        self.assertIn("streamed_cmd_stderr\n", tty_raw)
+        self.assertNotIn("\033[2K", tty_raw)
+        self.assertNotIn("\r", tty_raw)
 
-        # 2. NO_COLOR omits ANSI escape sequences while still clearing the progress line
+        # 2. NO_COLOR omits ANSI escape sequences while emitting persistent newline-terminated log lines
         fake_tty_nocolor = self.tmp / "progress_nocolor.log"
-        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}, clear=False):
+        with mock.patch.object(sys, "argv", ["context"]), mock.patch.dict(os.environ, {"NO_COLOR": "1"}, clear=False):
             rc_nc, out_nc, _ = mod._run_cmd(
                 "printf nocolor_stdout && echo 'extra   spaces   and_long_command_token_1234567890_abcdef'",
                 self.tmp,
@@ -2545,34 +2554,61 @@ class TestCompiledSource(AgentsBundleTestCase):
         self.assertEqual(rc_nc, 0)
         self.assertIn("nocolor_stdout", out_nc)
         nc_raw = fake_tty_nocolor.read_text(encoding="utf-8")
-        self.assertIn("running $ printf nocolor_stdout", nc_raw)
+        self.assertIn("context: $ printf nocolor_stdout", nc_raw)
+        self.assertTrue(nc_raw.endswith("\n"))
         self.assertNotIn("\033[", nc_raw)
+        self.assertNotIn("\033[2K", nc_raw)
+        self.assertNotIn("\r", nc_raw)
 
-        # 3. Missing /dev/tty falls back gracefully: uses interactive stderr when isatty(), or silent None when non-TTY
+        # 3. Missing /dev/tty falls back gracefully: silent None when non-TTY, or interactive stderr when isatty()
         missing_tty = self.tmp / "nonexistent_dir" / "missing_tty"
         non_tty_err = io.StringIO()
         with contextlib.redirect_stderr(non_tty_err):
             stream_none, should_close_none = mod._open_progress_tty(missing_tty)
             self.assertIsNone(stream_none)
             self.assertFalse(should_close_none)
-            rc_m, out_m, _ = mod._run_cmd("printf quiet_non_tty", self.tmp, tty_path=missing_tty)
+            rc_m, out_m, _ = mod._run_cmd(
+                "printf quiet_non_tty && printf 'suppressed_diag\\n' >&2",
+                self.tmp,
+                tty_path=missing_tty,
+            )
+            rc_fail, out_fail, _ = mod._run_cmd(
+                "printf 'fatal_stderr_only\\n' >&2; exit 4",
+                self.tmp,
+                tty_path=missing_tty,
+            )
         self.assertEqual(rc_m, 0)
         self.assertEqual(out_m, "quiet_non_tty")
+        self.assertEqual(rc_fail, 4)
+        self.assertEqual(out_fail, "fatal_stderr_only")
         self.assertEqual(non_tty_err.getvalue(), "")
 
         tty_err = _TtyStringIO()
-        with contextlib.redirect_stderr(tty_err):
+        with mock.patch.object(sys, "argv", ["context"]), contextlib.redirect_stderr(tty_err):
             stream_fb, should_close_fb = mod._open_progress_tty(missing_tty)
             self.assertIs(stream_fb, tty_err)
             self.assertFalse(should_close_fb)
-            rc_fb, out_fb, _ = mod._run_cmd("printf fallback_stderr_tty", self.tmp, tty_path=missing_tty)
+            rc_fb, out_fb, _ = mod._run_cmd(
+                "printf fallback_stderr_tty && printf 'inmem_tty_stderr\\n' >&2",
+                self.tmp,
+                tty_path=missing_tty,
+            )
         self.assertEqual(rc_fb, 0)
         self.assertEqual(out_fb, "fallback_stderr_tty")
-        self.assertIn("running $ printf fallback_stderr_tty ...", tty_err.getvalue())
+        tty_err_val = tty_err.getvalue()
+        self.assertIn(
+            "\033[2mcontext: $ printf fallback_stderr_tty && printf 'inmem_tty_stderr\\n' >&2\033[0m\n",
+            tty_err_val,
+        )
+        self.assertIn("inmem_tty_stderr\n", tty_err_val)
+        self.assertNotIn("\033[2K", tty_err_val)
 
-        # 4. Bundle assembly with cmd directives keeps stdout and non-TTY stderr completely clean
+        # 4. Bundle assembly logs let/file $(...) and cmd to TTY, streams stderr to TTY, and keeps stdout clean
+        (self.tmp / "dyn_file.txt").write_text("dynamic_file_body\n", encoding="utf-8")
         (self.tmp / ".context.bundle").write_text(
-            "cmd printf bundle_cmd_clean_out\n"
+            "let dyn_v=$(printf resolved_let && printf '%s_%s\\n' let_diag log >&2)\n"
+            "file $(printf dyn_file.txt && printf '%s_%s\\n' file_diag log >&2)\n"
+            "cmd printf 'cmd_out:{{dyn_v}}' && printf '%s_%s\\n' cmd_diag log >&2\n"
             "prompt Progress test prompt\n",
             encoding="utf-8",
         )
@@ -2580,10 +2616,44 @@ class TestCompiledSource(AgentsBundleTestCase):
         r_bundle = self._run([str(SCRIPT)], cwd=str(self.tmp))
         self._assert_ok(r_bundle)
         self.assertEqual(r_bundle.stderr, "")
-        self.assertIn("===== $ printf bundle_cmd_clean_out =====\nbundle_cmd_clean_out", r_bundle.stdout)
-        self.assertNotIn("running $", r_bundle.stdout)
-        self.assertNotIn("\033[2m", r_bundle.stdout)
-        self.assertNotIn("\033[2K", r_bundle.stdout)
+        self.assertIn("dynamic_file_body", r_bundle.stdout)
+        self.assertIn(
+            "===== $ printf 'cmd_out:resolved_let' && printf '%s_%s\\n' cmd_diag log >&2 =====\n"
+            "cmd_out:resolved_let",
+            r_bundle.stdout,
+        )
+        for forbidden in ("context: $", "let_diag_log", "file_diag_log", "cmd_diag_log", "\033[2m", "\033[2K"):
+            self.assertNotIn(forbidden, r_bundle.stdout)
+
+        tty_bundle_out = io.StringIO()
+        tty_bundle_err = _TtyStringIO()
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            with (
+                mock.patch.object(sys, "argv", ["context"]),
+                contextlib.redirect_stdout(tty_bundle_out),
+                contextlib.redirect_stderr(tty_bundle_err),
+            ):
+                rc_tty = mod.main([])
+        finally:
+            os.chdir(old_cwd)
+        self.assertEqual(rc_tty, 0)
+        tty_bundle_stdout = tty_bundle_out.getvalue()
+        tty_bundle_stderr = tty_bundle_err.getvalue()
+        self.assertIn("cmd_out:resolved_let", tty_bundle_stdout)
+        for forbidden in ("context: $", "let_diag_log", "file_diag_log", "cmd_diag_log", "\033[2m", "\033[2K"):
+            self.assertNotIn(forbidden, tty_bundle_stdout)
+        for expected_log in (
+            "context: $ printf resolved_let && printf '%s_%s\\n' let_diag log >&2",
+            "let_diag_log\n",
+            "context: $ printf dyn_file.txt && printf '%s_%s\\n' file_diag log >&2",
+            "file_diag_log\n",
+            "context: $ printf 'cmd_out:resolved_let' && printf '%s_%s\\n' cmd_diag log >&2",
+            "cmd_diag_log\n",
+        ):
+            self.assertIn(expected_log, tty_bundle_stderr)
+        self.assertNotIn("\033[2K", tty_bundle_stderr)
 
 
     def test_nested_if_and_else_fallthrough_conditions_join_with_and(self):

@@ -1,4 +1,4 @@
-# 🎯 [NEXT] F52: Keep persistent newline-terminated TTY command log and stream command stderr to terminal
+# 🔎 [REVIEW] F52: Keep persistent newline-terminated TTY command log and stream command stderr to terminal — *delivered: persistent newline-terminated TTY command log for cmd and let/file command substitutions, and separated command stderr streaming in _run_spec_command()*
 
 - Bump: `PATCH`
 - In `src/bundle.py` (`_format_cmd_progress()`, `_write_tty_progress()`, `_run_spec_command()`, `_eval_dynamic_expr()`):

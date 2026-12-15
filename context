@@ -4036,6 +4036,9 @@ def _eval_dynamic_expr(
     work_dir: Path | None = None,
     subshell_cache: dict[tuple[str, str], str] | None = None,
     scope_key: str = "",
+    *,
+    show_progress: bool = True,
+    tty_path: str | Path = "/dev/tty",
 ) -> str:
     s = expr.strip()
     if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
@@ -4046,7 +4049,12 @@ def _eval_dynamic_expr(
         if subshell_cache is not None and cache_key in subshell_cache:
             return subshell_cache[cache_key]
         cwd = (work_dir if work_dir is not None else Path.cwd()).resolve()
-        rc, out, _ = _run_spec_command(cmd, cwd)
+        rc, out, _ = _run_spec_command(
+            cmd,
+            cwd,
+            show_progress=show_progress,
+            tty_path=tty_path,
+        )
         val = out.strip() if rc == 0 else ""
         if subshell_cache is not None:
             subshell_cache[cache_key] = val
@@ -4810,6 +4818,11 @@ def _open_progress_tty(tty_path: str | Path = "/dev/tty"):
         stderr_tty = False
     if not stderr_tty and str(tty_path) == "/dev/tty":
         return None, False
+    if stderr_tty and str(tty_path) == "/dev/tty":
+        try:
+            sys.stderr.fileno()
+        except (AttributeError, OSError, ValueError):
+            return sys.stderr, False
     try:
         stream = open(tty_path, "w", encoding="utf-8", errors="replace")
         if str(tty_path) == "/dev/tty":
@@ -4831,24 +4844,18 @@ def _format_cmd_progress(cmd_str: str, max_len: int = 72) -> str:
     single = " ".join(cmd_str.strip().split())
     if len(single) > max_len:
         single = single[: max_len - 3] + "..."
-    return f"{prog_name()}: running $ {single} ..."
+    return f"{prog_name()}: $ {single}"
 
 
-def _write_tty_progress(stream, text: str, *, clear: bool = False) -> None:
+def _write_tty_progress(stream, text: str) -> None:
     if stream is None:
         return
     no_color = bool(os.environ.get("NO_COLOR", "").strip()) or os.environ.get("TERM", "") == "dumb"
     try:
-        if clear:
-            if no_color:
-                stream.write("\r" + (" " * len(text)) + "\r")
-            else:
-                stream.write("\r\033[2K")
+        if no_color:
+            stream.write(f"{text}\n")
         else:
-            if no_color:
-                stream.write(f"\r{text}")
-            else:
-                stream.write(f"\r\033[2m{text}\033[0m")
+            stream.write(f"\033[2m{text}\033[0m\n")
         stream.flush()
     except OSError:
         pass
@@ -4866,12 +4873,10 @@ def _run_spec_command(
     self_dir = str(Path(__file__).resolve().parent)
     progress_stream = None
     close_stream = False
-    progress_msg = ""
     if show_progress:
         progress_stream, close_stream = _open_progress_tty(tty_path)
         if progress_stream is not None:
-            progress_msg = _format_cmd_progress(cmd_str)
-            _write_tty_progress(progress_stream, progress_msg, clear=False)
+            _write_tty_progress(progress_stream, _format_cmd_progress(cmd_str))
     try:
         if not _has_unsafe_shell_syntax(cmd_str) and re.match(rf"^(?:{re.escape(prog)}|context)\s+--tree(?:\s+.*)?$", cmd_str):
             try:
@@ -4886,28 +4891,44 @@ def _run_spec_command(
         shell_bin = os.environ.get("CONTEXT_BUNDLE_SHELL", "").strip() or "bash"
         env = {**os.environ, "PYTHONUTF8": "1"}
         env["PATH"] = f"{self_dir}{os.pathsep}{Path.home() / '.local/bin'}{os.pathsep}{env.get('PATH', '')}"
+        stderr_fd: int | None = None
+        if progress_stream is not None:
+            try:
+                fd = progress_stream.fileno()
+                if isinstance(fd, int) and fd >= 0:
+                    stderr_fd = fd
+            except (AttributeError, OSError, ValueError):
+                stderr_fd = None
         try:
             r = subprocess.run(
                 [shell_bin, "-c", cmd_str],
                 cwd=str(cwd),
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=stderr_fd if stderr_fd is not None else subprocess.PIPE,
                 env=env,
                 check=False,
             )
             elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-            return r.returncode, r.stdout.decode("utf-8", errors="replace").rstrip(), elapsed_ms
+            out_text = (r.stdout or b"").decode("utf-8", errors="replace").rstrip()
+            err_raw = (r.stderr or b"").decode("utf-8", errors="replace")
+            if progress_stream is not None and stderr_fd is None and err_raw:
+                try:
+                    progress_stream.write(err_raw)
+                    progress_stream.flush()
+                except OSError:
+                    pass
+            if r.returncode != 0 and not out_text and err_raw.rstrip():
+                out_text = err_raw.rstrip()
+            return r.returncode, out_text, elapsed_ms
         except OSError as exc:
             elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
             return 1, f"[error running {cmd_str!r}: {exc}]", elapsed_ms
     finally:
-        if progress_stream is not None:
-            _write_tty_progress(progress_stream, progress_msg, clear=True)
-            if close_stream:
-                try:
-                    progress_stream.close()
-                except OSError:
-                    pass
+        if progress_stream is not None and close_stream:
+            try:
+                progress_stream.close()
+            except OSError:
+                pass
 
 
 def _run_cmd(
