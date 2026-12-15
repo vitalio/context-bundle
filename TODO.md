@@ -1,4 +1,4 @@
-# 🎯 [NEXT] B8: Split monolithic src/bundle.py and src/rules_engine.py along architectural layers and align test suite
+# 🔎 [REVIEW] B8: Split monolithic src/bundle.py and src/rules_engine.py along architectural layers and align test suite — *Split src/rules_engine.py and src/bundle.py into layered modules with mirrored <1100L tests and in-process CLI checks*
 
 - Depends on: B7
 - Bump: `PATCH`

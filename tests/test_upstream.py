@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Piped upstream bundle pass-through, producer namespacing, and canonical fragment normalization tests."""
+from __future__ import annotations
+
 import json
 import shutil
 import unittest

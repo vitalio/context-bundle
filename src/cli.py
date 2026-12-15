@@ -12,15 +12,15 @@ from pathlib import Path
 from src.header import DEFAULT_UPDATE_URL, REPO_MARKER, VERSION
 from src.core import cache_dir_path, prog_name, usage_text
 from src.tree import cmd_tree
+from src.packages import cmd_list_rules, cmd_update_cache
 from src.rules_engine import (
     _parse_rule_directive_tokens,
-    cmd_list_rules,
-    cmd_update_cache,
     collect_directive_items,
     env_vars,
     format_collected_rules,
 )
-from src.bundle import cmd_bundle, cmd_init, cmd_trust
+from src.trust import cmd_trust
+from src.bundle import cmd_bundle, cmd_init
 from src.compile import cmd_compile
 
 

@@ -9,8 +9,7 @@ from pathlib import Path
 
 from src.header import AGENTS_MD_NAME, SPEC_FILE_NAME
 from src.core import prog_name
-from src.rules_engine import (
-    RULE_VAR_RE,
+from src.packages import (
     _embedded_producer_rules,
     _find_bundle_file_in_pkg,
     _is_embedded_producer_pkg,
@@ -18,25 +17,34 @@ from src.rules_engine import (
     _is_repo_shorthand_spec,
     _load_package_from_dir,
     _match_rule_in_dict,
+    _resolve_package_dir,
+    _resolve_package_rel_file,
+    package_slug,
+)
+from src.rules_engine import (
+    RULE_VAR_RE,
     _parse_directive_tokens,
     _parse_rule_directive_tokens,
     _parse_target_spec,
     _resolve_bundle_context,
-    _resolve_package_dir,
-    _resolve_package_rel_file,
-    package_slug,
     parse_bundle_ast,
 )
-from src.agents_md import CompiledBlock, file_sha256, find_compiled_span, render_compiled_block, replace_compiled_block
+from src.agents_md import (
+    CompiledBlock,
+    file_sha256,
+    find_compiled_span,
+    render_compiled_block,
+    replace_compiled_block,
+)
+from src.trust import is_spec_trusted, trust_spec_file
+from src.bundle_spec import _qualify_nested_target
 from src.bundle import (
     _close_compiled_overlay,
     _open_compiled_overlay,
-    _qualify_nested_target,
     _resolve_spec_path,
     find_spec_file,
-    is_spec_trusted,
-    trust_spec_file,
 )
+
 
 _URL_PREFIXES = ("http://", "https://", "file://")
 

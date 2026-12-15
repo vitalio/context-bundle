@@ -1,0 +1,486 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shlex
+import sys
+import tempfile
+from pathlib import Path
+
+from src.header import AGENTS_MD_NAME, SPEC_FILE_NAME
+from src.core import prog_name, trust_file_path
+from src.packages import (
+    _find_bundle_file_in_pkg,
+    _is_external_bundle_source,
+    _is_local_path_spec,
+    _resolve_package_rel_file,
+)
+from src.rules_engine import _resolve_bundle_context
+from src.agents_md import compiled_block_digest, parse_compiled_block
+from src.includes import _is_within_root
+
+
+def _trust_sibling_fn(mod_name: str, attr: str):
+    fn = globals().get(attr)
+    if fn is not None:
+        return fn
+    return getattr(__import__(f"{__package__}.{mod_name}", fromlist=[attr]), attr)
+
+
+def _extract_subshell_command(expr: str) -> str | None:
+    s = expr.strip()
+    if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
+        return s[2:-1].strip()
+    return None
+
+
+def _extract_directive_shell_template(raw_line: str) -> tuple[str, str, str, str] | None:
+    stripped = raw_line.strip()
+    if stripped.startswith("cmd "):
+        cmd_str = stripped[4:].strip()
+        if cmd_str:
+            return ("cmd", cmd_str, f"cmd {cmd_str}", f"command {cmd_str!r}")
+    elif stripped.startswith("let "):
+        assign = stripped[4:].strip()
+        if "=" in assign:
+            k, v_expr = assign.split("=", 1)
+            cmd_str = _extract_subshell_command(v_expr)
+            if cmd_str:
+                k_clean = k.strip()
+                return (
+                    "let",
+                    cmd_str,
+                    f"let {k_clean}=$({cmd_str})",
+                    f"command substitution '$({cmd_str})'",
+                )
+    elif stripped.startswith("file "):
+        cmd_str = _extract_subshell_command(stripped[5:])
+        if cmd_str:
+            return (
+                "file",
+                cmd_str,
+                f"file $({cmd_str})",
+                f"command substitution '$({cmd_str})'",
+            )
+    elif stripped == "header" or stripped.startswith("header "):
+        rest = stripped[len("header") :].strip()
+        if rest:
+            return ("header", rest, f"header {rest}", f"'header {rest}'")
+    return None
+
+
+def _spec_source_text(spec_file: Path) -> str:
+    """Root spec text: the compiled block's spec section, or the whole file."""
+    text = spec_file.read_text(encoding="utf-8", errors="replace")
+    block = parse_compiled_block(text, label=spec_file.name)
+    return block.spec_text if block is not None else text
+
+
+def _spec_trust_bytes(spec_file: Path) -> bytes:
+    """Bytes hashed for trust: only the compiled block when present, so user edits keep trust."""
+    raw = spec_file.read_bytes()
+    digest = compiled_block_digest(raw.decode("utf-8", errors="replace"), label=spec_file.name)
+    return digest.encode("ascii") if digest is not None else raw
+
+
+def _collect_spec_trust_tree(
+    spec_file: Path,
+    prog: str | None = None,
+) -> tuple[set[Path], list[str], list[str]]:
+    p = prog or prog_name()
+    resolved_spec = spec_file.resolve()
+    root_dir = resolved_spec.parent
+    local_files: set[Path] = {resolved_spec}
+    external_templates: list[str] = []
+    seen_external_templates: set[str] = set()
+    pending_commands: list[str] = []
+    seen_pending: set[str] = set()
+    visited_bundles: set[str] = {str(resolved_spec)}
+
+    def add_pending(display_item: str) -> None:
+        if display_item not in seen_pending:
+            seen_pending.add(display_item)
+            pending_commands.append(display_item)
+
+    def walk_bundle(
+        text: str,
+        bundle_dir: Path | None,
+        default_pkg: str | None,
+        pkg_dir: Path | None,
+        is_external: bool,
+        bundle_label: str,
+        in_child: bool,
+    ) -> None:
+        for raw_line in text.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped == "else" or stripped.startswith(("if ", "else if ", "elif ")):
+                continue
+            shell_info = _extract_directive_shell_template(stripped)
+            if shell_info is not None:
+                d_kind, _inner, directive_tmpl, _reason = shell_info
+                if d_kind == "header" and (in_child or is_external):
+                    continue
+                if is_external:
+                    qualified_tmpl = f"{bundle_label}\0{directive_tmpl}"
+                    if qualified_tmpl not in seen_external_templates:
+                        seen_external_templates.add(qualified_tmpl)
+                        external_templates.append(qualified_tmpl)
+                origin = (
+                    f" (external bundle {bundle_label})"
+                    if is_external
+                    else (f" (local bundle {bundle_label})" if in_child else "")
+                )
+                add_pending(f"{directive_tmpl}{origin}")
+                continue
+            if not stripped.startswith("bundle "):
+                continue
+            try:
+                parts = shlex.split(stripped)
+            except ValueError:
+                continue
+            if len(parts) < 2:
+                continue
+            target = parts[1].strip()
+            if not target or "{" in target:
+                continue
+            cur_bdir = bundle_dir if bundle_dir is not None else root_dir
+            try:
+                lookup_target = _trust_sibling_fn("bundle_spec", "_qualify_nested_target")(
+                    target, root_dir, cur_bdir, default_pkg, pkg_dir, p, kind="bundle"
+                )
+                canonical_bundle, inc_text, child_pkg, child_pkg_dir, child_bdir = _resolve_bundle_context(
+                    lookup_target,
+                    work_dir=root_dir,
+                    refresh=False,
+                    default_pkg=default_pkg,
+                )
+            except (SystemExit, OSError):
+                if _is_local_path_spec(target):
+                    cand = Path(target).expanduser()
+                    cand = cand.resolve() if cand.is_absolute() else (cur_bdir / cand).resolve()
+                    if not cand.is_file() and not cand.suffix and cand.with_suffix(".bundle").is_file():
+                        cand = cand.with_suffix(".bundle").resolve()
+                    if cand.is_file() and _is_within_root(cand, root_dir) and str(cand) not in visited_bundles:
+                        visited_bundles.add(str(cand))
+                        local_files.add(cand)
+                        try:
+                            c_text = cand.read_text(encoding="utf-8", errors="replace")
+                        except OSError:
+                            continue
+                        walk_bundle(c_text, cand.parent, None, None, False, target, True)
+                continue
+            if canonical_bundle in visited_bundles:
+                continue
+            visited_bundles.add(canonical_bundle)
+            child_is_ext = _is_external_bundle_source(
+                canonical_bundle,
+                child_pkg,
+                child_bdir,
+                root_dir,
+                parent_is_external=is_external,
+            )
+            if not child_is_ext:
+                cand_path: Path | None = Path(canonical_bundle)
+                if not cand_path.is_file() and child_pkg_dir is not None and ":" in canonical_bundle:
+                    ik = canonical_bundle.rsplit(":", 1)[1]
+                    cand_path = _find_bundle_file_in_pkg(child_pkg_dir, ik)
+                    if cand_path is None:
+                        rel_m = _resolve_package_rel_file(child_pkg_dir, ik, (".bundle",))
+                        cand_path = rel_m[1] if rel_m is not None else None
+                if cand_path is not None and cand_path.is_file() and _is_within_root(cand_path.resolve(), root_dir):
+                    local_files.add(cand_path.resolve())
+            child_label = (
+                lookup_target
+                if (default_pkg is not None and ":" not in target and not _is_local_path_spec(target))
+                else target
+            )
+            walk_bundle(inc_text, child_bdir, child_pkg, child_pkg_dir, child_is_ext, child_label, True)
+
+    try:
+        root_text = _spec_source_text(resolved_spec)
+    except OSError:
+        return local_files, external_templates, pending_commands
+    walk_bundle(root_text, root_dir, None, None, False, resolved_spec.name, False)
+    return local_files, external_templates, pending_commands
+
+
+def _compute_trust_digest(
+    resolved_spec: Path,
+    local_files: set[Path],
+    external_templates: list[str],
+) -> str:
+    root_dir = resolved_spec.parent
+    extra_locals = sorted(local_files - {resolved_spec})
+    if not extra_locals and not external_templates:
+        return hashlib.sha256(_spec_trust_bytes(resolved_spec)).hexdigest()
+    h = hashlib.sha256()
+    h.update(hashlib.sha256(_spec_trust_bytes(resolved_spec)).digest())
+    for child in extra_locals:
+        rel = child.relative_to(root_dir).as_posix()
+        h.update(f"\0{rel}\0".encode("utf-8"))
+        h.update(hashlib.sha256(child.read_bytes()).digest())
+    for tmpl in external_templates:
+        h.update(f"\0ext_cmd\0{tmpl}\0".encode("utf-8"))
+    return h.hexdigest()
+
+
+def _get_spec_trust_snapshot(
+    spec_file: Path,
+    trust_state: dict[str, object] | None = None,
+    prog: str | None = None,
+) -> tuple[set[Path], list[str], list[str], str]:
+    if trust_state is not None:
+        cached = trust_state.get("snapshot")
+        if isinstance(cached, tuple) and len(cached) == 4:
+            return cached  # type: ignore[return-value]
+    resolved_spec = spec_file.resolve()
+    local_files, external_templates, pending_commands = _collect_spec_trust_tree(
+        resolved_spec, prog=prog
+    )
+    digest = _compute_trust_digest(resolved_spec, local_files, external_templates)
+    snapshot = (local_files, external_templates, pending_commands, digest)
+    if trust_state is not None:
+        trust_state["snapshot"] = snapshot
+    return snapshot
+
+
+def _spec_sha256(
+    spec_file: Path,
+    snapshot: tuple[set[Path], list[str], list[str], str] | None = None,
+) -> str:
+    if snapshot is not None:
+        return snapshot[3]
+    return _get_spec_trust_snapshot(spec_file)[3]
+
+
+def _load_trusted_store() -> dict[str, str]:
+    tpath = trust_file_path()
+    if not tpath.is_file():
+        return {}
+    try:
+        raw = json.loads(tpath.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def _save_trusted_store(store: dict[str, str]) -> Path:
+    tpath = trust_file_path()
+    tpath.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(dict(sorted(store.items())), indent=2, ensure_ascii=False) + "\n"
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=".trusted.", dir=str(tpath.parent))
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        os.replace(tmp_name, tpath)
+        os.chmod(tpath, 0o600)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+    return tpath
+
+
+def is_spec_trusted(
+    spec_file: Path,
+    snapshot: tuple[set[Path], list[str], list[str], str] | None = None,
+    trust_state: dict[str, object] | None = None,
+) -> bool:
+    resolved = str(spec_file.resolve())
+    store = _load_trusted_store()
+    recorded = store.get(resolved)
+    if not recorded:
+        return False
+    try:
+        snap = (
+            snapshot
+            if snapshot is not None
+            else _get_spec_trust_snapshot(spec_file, trust_state=trust_state)
+        )
+        return recorded == snap[3]
+    except OSError:
+        return False
+
+
+def trust_spec_file(
+    spec_file: Path,
+    snapshot: tuple[set[Path], list[str], list[str], str] | None = None,
+) -> tuple[str, str]:
+    resolved = str(spec_file.resolve())
+    digest = _spec_sha256(spec_file, snapshot=snapshot)
+    store = _load_trusted_store()
+    store[resolved] = digest
+    _save_trusted_store(store)
+    return resolved, digest
+
+
+def _format_pending_commands(
+    spec_file: Path,
+    fallback_reason: str,
+    prog: str,
+    snapshot: tuple[set[Path], list[str], list[str], str] | None = None,
+) -> list[str]:
+    snap = snapshot if snapshot is not None else _get_spec_trust_snapshot(spec_file, prog=prog)
+    pending = list(snap[2])
+    if fallback_reason and fallback_reason not in pending:
+        pending.append(fallback_reason)
+    return pending
+
+
+def _prompt_tty_trust(
+    spec_file: Path,
+    reason: str,
+    prog: str,
+    snapshot: tuple[set[Path], list[str], list[str], str] | None = None,
+) -> bool:
+    tty_override = os.environ.get("CONTEXT_BUNDLE_TTY", "").strip()
+    if not tty_override and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    tty_path = tty_override or "/dev/tty"
+    try:
+        snap = snapshot if snapshot is not None else _get_spec_trust_snapshot(spec_file, prog=prog)
+        digest = snap[3]
+        pending = _format_pending_commands(spec_file, reason, prog, snapshot=snap)
+        cmd_lines = "\n".join(f"  - {item}" for item in pending)
+        prompt_msg = (
+            f"{prog}: untrusted {spec_file} requests permission to execute shell commands:\n"
+            f"{cmd_lines}\n"
+            f"Trust {spec_file} (sha256:{digest[:12]})? [y/N]: "
+        )
+        if tty_override and Path(tty_path).is_file():
+            ans = Path(tty_path).read_text(encoding="utf-8", errors="replace").splitlines()[0].strip().lower()
+        else:
+            with open(tty_path, "w", encoding="utf-8", errors="replace") as tty_out:
+                tty_out.write(prompt_msg)
+                tty_out.flush()
+            with open(tty_path, "r", encoding="utf-8", errors="replace") as tty_in:
+                ans = tty_in.readline().strip().lower()
+    except (OSError, IndexError):
+        return False
+    if ans in ("y", "yes"):
+        trust_spec_file(spec_file, snapshot=snap)
+        return True
+    return False
+
+
+def _ensure_root_spec_trusted(
+    spec_file: Path | None,
+    trust_state: dict[str, object],
+    reason: str,
+    prog: str,
+) -> None:
+    if spec_file is None or bool(trust_state.get("trusted")):
+        return
+    try:
+        snapshot: tuple[set[Path], list[str], list[str], str] | None = _get_spec_trust_snapshot(
+            spec_file, trust_state=trust_state, prog=prog
+        )
+    except OSError:
+        snapshot = None
+    if is_spec_trusted(spec_file, snapshot=snapshot) or _prompt_tty_trust(
+        spec_file, reason, prog, snapshot=snapshot
+    ):
+        trust_state["trusted"] = True
+        return
+    pending = _format_pending_commands(spec_file, reason, prog, snapshot=snapshot)
+    pending_summary = "; ".join(pending)
+    resolved_spec = spec_file.resolve()
+    if resolved_spec.parent != Path.cwd().resolve():
+        inspect_target = str(resolved_spec)
+        trust_cmd = f"{prog} --trust -C {resolved_spec.parent}"
+    else:
+        inspect_target = spec_file.name
+        trust_cmd = f"{prog} --trust"
+    if resolved_spec.name not in (SPEC_FILE_NAME, AGENTS_MD_NAME):
+        trust_cmd += f" -f {shlex.quote(str(resolved_spec))}"
+    raise SystemExit(
+        f"{prog}: untrusted {spec_file.name} ({resolved_spec}): refusing to execute {reason} "
+        f"(pending shell commands: {pending_summary}); "
+        f"inspect {inspect_target} and run '{trust_cmd}' to trust this file"
+    )
+
+
+def cmd_trust(argv: list[str] | None = None) -> int:
+    prog = prog_name()
+    args = list(argv or [])
+    revoke = False
+    list_mode = False
+    work_dir: Path | None = None
+    spec_path: Path | None = None
+    usage_msg = f"{prog}: usage: {prog} --trust [DIR] [--revoke | --list] [-C DIR] [-f FILE]"
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--revoke":
+            revoke = True
+            i += 1
+        elif a in ("--list", "-l"):
+            list_mode = True
+            i += 1
+        elif a in ("-C", "--dir"):
+            if i + 1 >= len(args):
+                raise SystemExit(f"{prog}: {a} requires a directory path")
+            work_dir = Path(args[i + 1]).expanduser()
+            i += 2
+        elif a in ("-f", "--file"):
+            if i + 1 >= len(args):
+                raise SystemExit(f"{prog}: {a} requires a file path")
+            spec_path = Path(args[i + 1])
+            i += 2
+        elif not a.startswith("-") and work_dir is None:
+            work_dir = Path(a).expanduser()
+            i += 1
+        else:
+            raise SystemExit(usage_msg)
+    if revoke and list_mode:
+        raise SystemExit(usage_msg)
+    if list_mode:
+        store = _load_trusted_store()
+        if not store:
+            sys.stdout.write(f"No trusted {SPEC_FILE_NAME} files in {trust_file_path()}\n")
+            return 0
+        for rpath, digest in sorted(store.items()):
+            sys.stdout.write(f"{digest}  {rpath}\n")
+        return 0
+    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
+    found = (
+        (_trust_sibling_fn("bundle", "_resolve_spec_path")(wdir, spec_path, prog), None)
+        if spec_path is not None
+        else _trust_sibling_fn("bundle", "_default_spec_file")(wdir)
+    )
+    spec_file = found[0] if found is not None else None
+    if revoke:
+        store = _load_trusted_store()
+        candidates = (
+            [str(spec_file.resolve())]
+            if spec_file is not None
+            else [str((wdir / SPEC_FILE_NAME).resolve())]
+        )
+        removed = [c for c in candidates if c in store]
+        if not removed and spec_file is None:
+            sys.stderr.write(f"{prog}: {SPEC_FILE_NAME} not found in {wdir}\n")
+            return 2
+        for c in removed:
+            store.pop(c, None)
+        _save_trusted_store(store)
+        target_label = removed[0] if removed else str(spec_file.resolve())  # type: ignore[union-attr]
+        sys.stdout.write(f"{prog}: revoked trust for {target_label}\n")
+        return 0
+    if spec_file is None:
+        sys.stderr.write(f"{prog}: {SPEC_FILE_NAME} not found in {wdir}\n")
+        return 2
+    overlay = _trust_sibling_fn("bundle", "_open_compiled_overlay")(
+        _trust_sibling_fn("bundle", "_compiled_block_of")(spec_file)
+    )
+    try:
+        resolved, digest = trust_spec_file(spec_file)
+    finally:
+        _trust_sibling_fn("bundle", "_close_compiled_overlay")(overlay)
+    sys.stdout.write(f"{prog}: trusted {resolved} (sha256:{digest})\n")
+    return 0

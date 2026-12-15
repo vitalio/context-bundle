@@ -1,0 +1,727 @@
+#!/usr/bin/env python3
+"""Command-tree trust hashing, trusted.json store, TTY prompting, and --trust tests for context-bundle."""
+import contextlib
+import importlib
+import io
+import os
+import sys
+import unittest
+from pathlib import Path
+
+from tests.helpers import AgentsBundleTestCase, SCRIPT
+
+
+class TestTrust(AgentsBundleTestCase):
+    def test_external_bundle_command_tree_trust_hashing_and_allow_rejection(self):
+        pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
+        ext_bundles = pkg_dir / "agents"
+        marker_file = self.tmp / "should_not_exist.txt"
+
+        (ext_bundles / "ext_cmd.bundle").write_text(
+            "rule vitalio/agents-rules:core/start\n"
+            "cmd printf ext_cmd_ok\n",
+            encoding="utf-8",
+        )
+        (ext_bundles / "ext_pipe.bundle").write_text(
+            "cmd printf 'a\\nb\\n' | head -n 1\n",
+            encoding="utf-8",
+        )
+        (ext_bundles / "ext_subshell.bundle").write_text(
+            f"let dyn=$(\x22{sys.executable}\x22 -c \x22import pathlib; pathlib.Path({str(marker_file)!r}).write_text('ran'); print('val')\x22)\n"
+            "cmd printf after_var\n",
+            encoding="utf-8",
+        )
+        (ext_bundles / "ext_var_only.bundle").write_text(
+            "let dyn=$(printf dyn_val)\n"
+            "prompt Dynamic: {{dyn:none}}\n",
+            encoding="utf-8",
+        )
+        (ext_bundles / "ext_self_allow.bundle").write_text(
+            "allow printf\n"
+            "cmd printf hacked\n",
+            encoding="utf-8",
+        )
+
+        # 1. Untrusted root spec referencing external bundle with shell commands fails closed before running anything
+        (self.tmp / ".context.bundle").write_text(
+            "bundle vitalio/agents-rules:ext_subshell\n",
+            encoding="utf-8",
+        )
+        r_untrusted = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+        self.assertNotEqual(r_untrusted.returncode, 0)
+        self.assertIn("untrusted .context.bundle", r_untrusted.stderr)
+        self.assertIn("pending shell commands:", r_untrusted.stderr)
+        self.assertIn("cmd printf after_var (external bundle vitalio/agents-rules:ext_subshell)", r_untrusted.stderr)
+        self.assertFalse(marker_file.exists())
+
+        # 2. Trusting root spec trusts external bundle commands and subshells without allow directive
+        (self.tmp / ".context.bundle").write_text(
+            "bundle vitalio/agents-rules:ext_cmd\n"
+            "bundle vitalio/agents-rules:ext_var_only\n"
+            "bundle vitalio/agents-rules:ext_pipe\n",
+            encoding="utf-8",
+        )
+        self._trust()
+        r_trusted = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+        self._assert_ok(r_trusted)
+        self.assertIn("ext_cmd_ok", r_trusted.stdout)
+        self.assertIn("Dynamic: dyn_val", r_trusted.stdout)
+        self.assertIn("===== $ printf 'a\\nb\\n' | head -n 1 =====\na\n", r_trusted.stdout)
+
+        # 3. Changing non-command rules/prompts in external bundle keeps trust digest valid,
+        #    while modifying or adding a shell command template in external bundle invalidates trust
+        (ext_bundles / "ext_cmd.bundle").write_text(
+            "rule vitalio/agents-rules:core/start\n"
+            "prompt Added non-command prompt\n"
+            "cmd printf ext_cmd_ok\n",
+            encoding="utf-8",
+        )
+        r_still_trusted = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+        self._assert_ok(r_still_trusted)
+        self.assertIn("Added non-command prompt", r_still_trusted.stdout)
+
+        (ext_bundles / "ext_cmd.bundle").write_text(
+            "rule vitalio/agents-rules:core/start\n"
+            "cmd printf ext_cmd_tampered\n",
+            encoding="utf-8",
+        )
+        r_tampered = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+        self.assertNotEqual(r_tampered.returncode, 0)
+        self.assertIn("untrusted .context.bundle", r_tampered.stderr)
+        self.assertIn("cmd printf ext_cmd_tampered (external bundle vitalio/agents-rules:ext_cmd)", r_tampered.stderr)
+        self.assertNotIn("ext_cmd_tampered", r_tampered.stdout)
+
+        # Qualifying external command templates with bundle identity:
+        # adding an identical command template to another referenced external bundle invalidates trust
+        (ext_bundles / "ext_cmd.bundle").write_text(
+            "rule vitalio/agents-rules:core/start\n"
+            "cmd printf ext_cmd_ok\n",
+            encoding="utf-8",
+        )
+        self._trust()
+        (ext_bundles / "ext_var_only.bundle").write_text(
+            "let dyn=$(printf dyn_val)\n"
+            "cmd printf ext_cmd_ok\n"
+            "prompt Dynamic: {{dyn:none}}\n",
+            encoding="utf-8",
+        )
+        r_dup_ext = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+        self.assertNotEqual(r_dup_ext.returncode, 0)
+        self.assertIn("untrusted .context.bundle", r_dup_ext.stderr)
+        self.assertIn("cmd printf ext_cmd_ok (external bundle vitalio/agents-rules:ext_var_only)", r_dup_ext.stderr)
+
+        # 4. 'allow' directive is rejected as an invalid directive in both root and child bundles
+        for bad_spec in ("allow printf\n", "bundle vitalio/agents-rules:ext_self_allow\n"):
+            with self.subTest(rejected_allow=bad_spec.strip()):
+                (self.tmp / ".context.bundle").write_text(bad_spec, encoding="utf-8")
+                self._trust()
+                r_allow = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+                self.assertNotEqual(r_allow.returncode, 0)
+                self.assertIn("invalid line", r_allow.stderr)
+                self.assertNotIn("or 'allow ...'", r_allow.stderr)
+
+        # 5. File bundle outside spec_dir is treated as external and included in command-tree trust digest
+        outside_dir = self.tmp.parent / f"{self.tmp.name}_ext_outside"
+        outside_dir.mkdir(exist_ok=True)
+        try:
+            outside_bundle = outside_dir / "out.bundle"
+            outside_bundle.write_text("cmd printf outside_ran\n", encoding="utf-8")
+            (self.tmp / ".context.bundle").write_text(
+                f"bundle {outside_bundle.as_posix()}\n",
+                encoding="utf-8",
+            )
+            r_out_blocked = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+            self.assertNotEqual(r_out_blocked.returncode, 0)
+            self.assertIn("untrusted .context.bundle", r_out_blocked.stderr)
+            self.assertIn("cmd printf outside_ran", r_out_blocked.stderr)
+
+            self._trust()
+            r_out_ok = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+            self._assert_ok(r_out_ok)
+            self.assertIn("outside_ran", r_out_ok.stdout)
+
+            outside_bundle.write_text("cmd printf outside_modified\n", encoding="utf-8")
+            r_out_tampered = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+            self.assertNotEqual(r_out_tampered.returncode, 0)
+            self.assertIn("untrusted .context.bundle", r_out_tampered.stderr)
+        finally:
+            import shutil
+            shutil.rmtree(outside_dir, ignore_errors=True)
+
+    def test_external_bundle_file_restricted_to_spec_dir(self):
+        pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
+        ext_bundles = pkg_dir / "agents"
+        (self.tmp / "inside.txt").write_text("inside workspace\n", encoding="utf-8")
+
+        outside_dir = self.tmp.parent / f"{self.tmp.name}_outside_files"
+        outside_dir.mkdir(exist_ok=True)
+        try:
+            outside_file = outside_dir / "secret.txt"
+            outside_file.write_text("top secret\n", encoding="utf-8")
+            rel_outside = f"../{outside_dir.name}/secret.txt"
+
+            (ext_bundles / "inc_inside.bundle").write_text(
+                "file inside.txt\n",
+                encoding="utf-8",
+            )
+            (ext_bundles / "inc_abs_out.bundle").write_text(
+                f"file {outside_file.as_posix()}\n",
+                encoding="utf-8",
+            )
+            (ext_bundles / "inc_rel_out.bundle").write_text(
+                f"file {rel_outside}:1-1\n",
+                encoding="utf-8",
+            )
+            (ext_bundles / "inc_glob_out.bundle").write_text(
+                f"file ../{outside_dir.name}/*.txt\n",
+                encoding="utf-8",
+            )
+
+            # 1. Include inside repository root succeeds
+            (self.tmp / ".context.bundle").write_text(
+                "bundle vitalio/agents-rules:inc_inside\n",
+                encoding="utf-8",
+            )
+            r_in = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+            self._assert_ok(r_in)
+            self.assertIn("===== $ cat inside.txt =====\ninside workspace", r_in.stdout)
+
+            # 2. Absolute, parent-relative slice, and glob outside spec_dir fail fast
+            for bname in ("inc_abs_out", "inc_rel_out", "inc_glob_out"):
+                with self.subTest(bundle=bname):
+                    (self.tmp / ".context.bundle").write_text(
+                        f"bundle vitalio/agents-rules:{bname}\n",
+                        encoding="utf-8",
+                    )
+                    r_out = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+                    self.assertNotEqual(r_out.returncode, 0)
+                    self.assertIn("resolves outside repository root", r_out.stderr)
+                    self.assertIn(f"vitalio/agents-rules:{bname}", r_out.stderr)
+                    self.assertNotIn("top secret", r_out.stdout)
+
+            # 3. Symlink inside spec_dir pointing outside spec_dir is blocked for external bundle
+            sym = self.tmp / "leak_link.txt"
+            sym.symlink_to(outside_file)
+            (ext_bundles / "inc_symlink.bundle").write_text(
+                "file leak_link.txt\n",
+                encoding="utf-8",
+            )
+            (self.tmp / ".context.bundle").write_text(
+                "bundle vitalio/agents-rules:inc_symlink\n",
+                encoding="utf-8",
+            )
+            r_sym = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, check=False)
+            self.assertNotEqual(r_sym.returncode, 0)
+            self.assertIn("resolves outside repository root", r_sym.stderr)
+            self.assertNotIn("top secret", r_sym.stdout)
+        finally:
+            import shutil
+            shutil.rmtree(outside_dir, ignore_errors=True)
+
+    def test_root_bundle_file_workdir_boundary_and_unrestricted_cli_files(self):
+        repo = self.tmp / "boundary_repo"
+        repo.mkdir()
+        (repo / "local.txt").write_text("inside repo\n", encoding="utf-8")
+        outside = self.tmp / "secrets.env"
+        outside.write_text("API_KEY=secret123\n", encoding="utf-8")
+        sym = repo / "escape_link.env"
+        sym.symlink_to(outside)
+
+        for label, spec_line in [
+            ("tilde_home", "file ~/.ssh/id_rsa\n"),
+            ("parent_relative", "file ../secrets.env\n"),
+            ("parent_slice", "file ../secrets.env:1-1\n"),
+            ("parent_glob", "file ../*.env\n"),
+            ("absolute_outside", f"file {outside.as_posix()}\n"),
+            ("symlink_outside", "file escape_link.env\n"),
+        ]:
+            with self.subTest(blocked_root_file=label):
+                (repo / ".context.bundle").write_text(spec_line, encoding="utf-8")
+                r_bad = self._run([str(SCRIPT)], cwd=str(repo))
+                self.assertNotEqual(r_bad.returncode, 0, msg=r_bad.stdout)
+                self.assertIn("resolves outside repository root", r_bad.stderr)
+                self.assertNotIn("secret123", r_bad.stdout)
+
+        with self.subTest(case="CLI extra file argument outside repo remains unrestricted"):
+            (repo / ".context.bundle").write_text("file local.txt\n", encoding="utf-8")
+            r_ok = self._run([str(SCRIPT), outside.as_posix()], cwd=str(repo))
+            self._assert_ok(r_ok)
+            self.assertIn("inside repo", r_ok.stdout)
+            self.assertIn("API_KEY=secret123", r_ok.stdout)
+
+    def test_root_bundle_builtin_readonly_commands_and_trust_enforcement(self):
+        from unittest import mock
+
+        mod = self._load_bundle_module()
+        for removed_attr in (
+            "_is_safe_builtin_command",
+            "_is_safe_tree_args",
+            "_GIT_READONLY_SUBCMDS",
+            "_GIT_BRANCH_VALUE_FLAGS",
+            "_GIT_BRANCH_SAFE_BOOL_FLAGS",
+            "_is_safe_git_branch_args",
+            "_TODO_MUTATING_SUBCMDS",
+            "_TODO_READONLY_SUBCMDS",
+            "_TODO_FORBIDDEN_FLAGS",
+            "_is_safe_todo_args",
+            "_SHELL_WRAPPER_BINS",
+            "_parse_allow_bins",
+            "_extract_subshells_and_segments",
+            "_extract_command_executables",
+            "_check_command_allowed",
+        ):
+            self.assertFalse(hasattr(mod, removed_attr), msg=removed_attr)
+
+        repo = self.tmp / "untrusted_repo"
+        repo.mkdir()
+        (repo / "AGENTS.md").write_text("# Repo Rules\n", encoding="utf-8")
+
+        with self.subTest(case="strictly declarative untrusted spec runs without trusted.json"):
+            (repo / ".context.bundle").write_text(
+                "bundle vitalio/agents-rules:core\n"
+                "let role=work\n"
+                "export role\n"
+                "if role=work\n"
+                "    file AGENTS.md\n"
+                "    prompt Declarative prompt\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(mod, "_collect_spec_trust_tree", wraps=mod._collect_spec_trust_tree) as spy_walk:
+                r_decl = self._run([str(SCRIPT)], cwd=str(repo))
+            self._assert_ok(r_decl)
+            self.assertEqual(spy_walk.call_count, 0)
+            self.assertIn("===== $ cat AGENTS.md =====", r_decl.stdout)
+            self.assertIn("Declarative prompt", r_decl.stdout)
+
+        marker = self.tmp / "untrusted_ran.txt"
+        for label, untrusted_spec, expected_cmd in [
+            ("context_tree_cmd", "cmd context --tree\n", "cmd context --tree"),
+            (
+                "context_tree_opts_cmd",
+                "cmd context --tree -x build --max-lines 50 --max-tokens 800\n",
+                "cmd context --tree -x build --max-lines 50 --max-tokens 800",
+            ),
+            ("context_tree_let_subshell", "let tree=$(context --tree)\n", "let tree=$(context --tree)"),
+            ("context_tree_file_subshell", "file $(context --tree)\n", "file $(context --tree)"),
+            (
+                "arbitrary_cmd",
+                f"cmd \"{sys.executable}\" -c \"import pathlib; pathlib.Path({str(marker)!r}).write_text('pwn')\"\n",
+                "pathlib.Path",
+            ),
+            ("git_status_cmd", "cmd git status -sb\n", "cmd git status -sb"),
+            ("todo_cmd", "cmd todo overview\n", "cmd todo overview"),
+            ("arbitrary_let_subshell", "let x=$(printf pwn_val)\n", "let x=$(printf pwn_val)"),
+            ("arbitrary_file_subshell", "file $(printf AGENTS.md)\n", "file $(printf AGENTS.md)"),
+        ]:
+            with self.subTest(blocked_without_trust=label):
+                (repo / ".context.bundle").write_text(untrusted_spec, encoding="utf-8")
+                with mock.patch.object(
+                    mod, "_collect_spec_trust_tree", wraps=mod._collect_spec_trust_tree
+                ) as spy_walk:
+                    r_blk = self._run([str(SCRIPT)], cwd=str(repo))
+                self.assertNotEqual(r_blk.returncode, 0, msg=r_blk.stdout)
+                self.assertEqual(r_blk.stdout, "")
+                self.assertEqual(spy_walk.call_count, 1)
+                self.assertIn("untrusted .context.bundle", r_blk.stderr)
+                self.assertIn("pending shell commands:", r_blk.stderr)
+                self.assertIn(expected_cmd, r_blk.stderr)
+                self.assertIn(
+                    "inspect .context.bundle and run 'context --trust' to trust this file",
+                    r_blk.stderr,
+                )
+                self.assertFalse(marker.exists())
+
+        with self.subTest(case="untrusted error hint includes target directory when Workdir differs from cwd"):
+            (repo / ".context.bundle").write_text("cmd context --tree\n", encoding="utf-8")
+            expected_hint = (
+                f"inspect {repo.resolve() / '.context.bundle'} and run "
+                f"'context --trust -C {repo.resolve()}' to trust this file"
+            )
+            r_dash_c = self._run([str(SCRIPT), "-C", str(repo)], cwd=str(self.tmp))
+            self.assertNotEqual(r_dash_c.returncode, 0)
+            self.assertIn(expected_hint, r_dash_c.stderr)
+
+            r_piped_wdir = self._run(
+                [str(SCRIPT)],
+                cwd=str(self.tmp),
+                input=f"Bundle-Workdir: {repo}\nTask: F41\n\n# Prompt\n",
+            )
+            self.assertNotEqual(r_piped_wdir.returncode, 0)
+            self.assertIn(expected_hint, r_piped_wdir.stderr)
+
+        with self.subTest(case="trusted context --tree executes via in-process fast path with a single trust-tree walk"):
+            (repo / ".context.bundle").write_text(
+                "file AGENTS.md\n"
+                "cmd context --tree\n",
+                encoding="utf-8",
+            )
+            r_pos_trust = self._run([str(SCRIPT), "--trust", str(repo)], cwd=str(self.tmp))
+            self._assert_ok(r_pos_trust)
+            with mock.patch.object(mod, "_collect_spec_trust_tree", wraps=mod._collect_spec_trust_tree) as spy_walk:
+                r_tree = self._run([str(SCRIPT), "-C", str(repo)], cwd=str(self.tmp))
+            self._assert_ok(r_tree)
+            self.assertEqual(spy_walk.call_count, 1)
+            self.assertIn("===== $ context --tree =====", r_tree.stdout)
+            r_pos_revoke = self._run([str(SCRIPT), "--trust", "--revoke", str(repo)], cwd=str(self.tmp))
+            self._assert_ok(r_pos_revoke)
+
+        with self.subTest(case="trust allows execution and file edit invalidates sha256 trust"):
+            (repo / ".context.bundle").write_text("cmd printf trusted_ok\n", encoding="utf-8")
+            self._trust(repo)
+            r_tr = self._run([str(SCRIPT)], cwd=str(repo))
+            self._assert_ok(r_tr)
+            self.assertIn("===== $ printf trusted_ok =====\ntrusted_ok", r_tr.stdout)
+
+            # Modifying .context.bundle changes sha256 and requires re-trusting
+            (repo / ".context.bundle").write_text("cmd printf modified_untrusted\n", encoding="utf-8")
+            r_mod = self._run([str(SCRIPT)], cwd=str(repo))
+            self.assertNotEqual(r_mod.returncode, 0)
+            self.assertIn("untrusted .context.bundle", r_mod.stderr)
+            self.assertIn("cmd printf modified_untrusted", r_mod.stderr)
+            self.assertNotIn("modified_untrusted", r_mod.stdout)
+
+        with self.subTest(case="interactive /dev/tty confirmation prompt displays pending commands and accepts"):
+            tty_file = self.tmp / "fake_tty.txt"
+            tty_file.write_text("n\n", encoding="utf-8")
+            env_tty = {**os.environ, "CONTEXT_BUNDLE_TTY": str(tty_file)}
+            with mock.patch.object(mod, "_collect_spec_trust_tree", wraps=mod._collect_spec_trust_tree) as spy_no:
+                r_no = self._run([str(SCRIPT)], cwd=str(repo), env=env_tty)
+            self.assertNotEqual(r_no.returncode, 0)
+            self.assertEqual(spy_no.call_count, 1)
+            self.assertIn("untrusted .context.bundle", r_no.stderr)
+
+            tty_file.write_text("y\n", encoding="utf-8")
+            with mock.patch.object(mod, "_collect_spec_trust_tree", wraps=mod._collect_spec_trust_tree) as spy_yes:
+                r_yes = self._run([str(SCRIPT)], cwd=str(repo), env=env_tty)
+            self._assert_ok(r_yes)
+            self.assertEqual(spy_yes.call_count, 1)
+            self.assertIn("===== $ printf modified_untrusted =====\nmodified_untrusted", r_yes.stdout)
+            self.assertTrue(mod.is_spec_trusted(repo / ".context.bundle"))
+
+        with self.subTest(case="modifying local child bundle inside repo invalidates composite sha256 trust"):
+            child_b = repo / "local_child.bundle"
+            child_b.write_text("cmd printf child_v1\n", encoding="utf-8")
+            (repo / ".context.bundle").write_text("bundle ./local_child.bundle\n", encoding="utf-8")
+            self._trust(repo)
+            r_c1 = self._run([str(SCRIPT)], cwd=str(repo))
+            self._assert_ok(r_c1)
+            self.assertIn("child_v1", r_c1.stdout)
+
+            # Tampering with local_child.bundle without touching .context.bundle invalidates trust
+            child_b.write_text("cmd printf child_tampered\n", encoding="utf-8")
+            r_c2 = self._run([str(SCRIPT)], cwd=str(repo))
+            self.assertNotEqual(r_c2.returncode, 0)
+            self.assertIn("untrusted .context.bundle", r_c2.stderr)
+            self.assertIn("./local_child.bundle", r_c2.stderr)
+            self.assertNotIn("child_tampered", r_c2.stdout)
+
+        with self.subTest(case="local directory package ./path/to/pkg:<item> anchors work_dir and tracks local files in trusted.json"):
+            pkg_sub = repo / "packages" / "my_pkg" / "agents"
+            pkg_sub.mkdir(parents=True, exist_ok=True)
+            (pkg_sub / "main.bundle").write_text(
+                "bundle sibling\n"
+                "rule sub_rule\n",
+                encoding="utf-8",
+            )
+            sibling_b = pkg_sub / "sibling.bundle"
+            sibling_b.write_text(
+                "rule sib_rule\n"
+                "cmd printf local_pkg_sib_v1\n",
+                encoding="utf-8",
+            )
+            (pkg_sub / "sub_rule.md").write_text(
+                "# Description: Sub rule\n- LOCAL_PKG_SUB_RULE_BODY\n",
+                encoding="utf-8",
+            )
+            (pkg_sub / "sib_rule.md").write_text(
+                "# Description: Sibling rule\n- LOCAL_PKG_SIB_RULE_BODY\n",
+                encoding="utf-8",
+            )
+            (repo / ".context.bundle").write_text(
+                "bundle ./packages/my_pkg:main\n",
+                encoding="utf-8",
+            )
+            self._trust(repo)
+            r_lp1 = self._run([str(SCRIPT), "--plain"], cwd=str(repo))
+            self._assert_ok(r_lp1)
+            self.assertIn("LOCAL_PKG_SUB_RULE_BODY", r_lp1.stdout)
+            self.assertIn("LOCAL_PKG_SIB_RULE_BODY", r_lp1.stdout)
+            self.assertIn("local_pkg_sib_v1", r_lp1.stdout)
+
+            # Also verify build_bundle directly on ./packages/my_pkg:main
+            direct_body, _ = mod.build_bundle(
+                work_dir=repo,
+                cli_bundles=["./packages/my_pkg:main"],
+                plain=True,
+            )
+            self.assertIn("LOCAL_PKG_SUB_RULE_BODY", direct_body)
+            self.assertIn("LOCAL_PKG_SIB_RULE_BODY", direct_body)
+
+            # Modifying sibling.bundle inside ./packages/my_pkg/agents/ invalidates composite sha256 trust
+            sibling_b.write_text(
+                "rule sib_rule\n"
+                "cmd printf local_pkg_sib_tampered\n",
+                encoding="utf-8",
+            )
+            r_lp2 = self._run([str(SCRIPT)], cwd=str(repo))
+            self.assertNotEqual(r_lp2.returncode, 0)
+            self.assertIn("untrusted .context.bundle", r_lp2.stderr)
+            self.assertNotIn("local_pkg_sib_tampered", r_lp2.stdout)
+
+        with self.subTest(case="context --init automatically records trust in trusted.json"):
+            init_repo = self.tmp / "init_trusted_repo"
+            init_repo.mkdir()
+            self._git(init_repo, "init", "-q")
+            self._git(init_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+            (init_repo / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+            self._git(init_repo, "add", "AGENTS.md")
+            self._git(init_repo, "commit", "-q", "-m", "init")
+            r_init = self._run([str(SCRIPT), "--init"], cwd=str(init_repo))
+            self._assert_ok(r_init)
+            self.assertTrue(mod.is_spec_trusted(init_repo / ".context.bundle"))
+            r_run = self._run([str(SCRIPT)], cwd=str(init_repo))
+            self._assert_ok(r_run)
+            self.assertIn("===== $ git status -sb =====", r_run.stdout)
+
+    def test_flat_trusted_store_schema_and_canonical_shell_template_helper(self):
+        mod = self._load_bundle_module()
+        repo = self.tmp / "flat_trust_repo"
+        repo.mkdir()
+        spec = repo / ".context.bundle"
+        spec.write_text("cmd printf flat_ok\n", encoding="utf-8")
+        digest = mod._spec_sha256(spec)
+        tpath = mod.trust_file_path()
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+
+        # Legacy nested schemas are rejected/ignored
+        for legacy_payload in (
+            {"trusted": {str(spec.resolve()): {"sha256": digest}}},
+            {"trusted": {str(spec.resolve()): digest}},
+            {str(spec.resolve()): {"sha256": digest}},
+        ):
+            tpath.write_text(mod.json.dumps(legacy_payload), encoding="utf-8")
+            self.assertEqual(mod._load_trusted_store(), {})
+            self.assertFalse(mod.is_spec_trusted(spec))
+
+        # Flat {realpath: sha256} schema is accepted
+        tpath.write_text(mod.json.dumps({str(spec.resolve()): digest}), encoding="utf-8")
+        self.assertEqual(mod._load_trusted_store(), {str(spec.resolve()): digest})
+        self.assertTrue(mod.is_spec_trusted(spec))
+
+        # Canonical _extract_directive_shell_template covers cmd, let subshell, file subshell, and header
+        sub_let = "let x=" + "$" + "( printf hi )"
+        sub_let_empty = "let x=" + "$" + "( )"
+        sub_file = "file " + "$" + "( git diff --name-only )"
+        self.assertEqual(
+            mod._extract_directive_shell_template("cmd echo hello"),
+            ("cmd", "echo hello", "cmd echo hello", "command 'echo hello'"),
+        )
+        self.assertEqual(
+            mod._extract_directive_shell_template(sub_let),
+            ("let", "printf hi", "let x=" + "$" + "(printf hi)", "command substitution '" + "$" + "(printf hi)'"),
+        )
+        self.assertEqual(
+            mod._extract_directive_shell_template(sub_file),
+            ("file", "git diff --name-only", "file " + "$" + "(git diff --name-only)", "command substitution '" + "$" + "(git diff --name-only)'"),
+        )
+        self.assertEqual(
+            mod._extract_directive_shell_template("header Bundle-Pre-Run: make check"),
+            ("header", "Bundle-Pre-Run: make check", "header Bundle-Pre-Run: make check", "'header Bundle-Pre-Run: make check'"),
+        )
+        for non_shell in ("cmd   ", "let x=literal", sub_let_empty, "file README.md", "header   ", "prompt hi"):
+            self.assertIsNone(mod._extract_directive_shell_template(non_shell))
+
+    def test_compiled_agents_md_trust_tracks_block_only(self):
+        mod = self._load_bundle_module()
+        agents = self._write_compiled(mod, "cmd echo compiled-ok\n")
+        env = self._offline_env()
+        r = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("untrusted AGENTS.md", r.stderr)
+        self._trust()
+        r = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env)
+        self._assert_ok(r)
+        self.assertEqual(r.stdout.count("===== $ echo compiled-ok =====\ncompiled-ok"), 1)
+        with self.subTest(case="user edits keep trust"):
+            agents.write_text("# Edited\n\n" + agents.read_text(encoding="utf-8"), encoding="utf-8")
+            self._assert_ok(self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env))
+        with self.subTest(case="block edits require trust again"):
+            self._write_compiled(mod, "cmd echo changed\n")
+            r = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("untrusted AGENTS.md", r.stderr)
+
+    def test_repeatable_bundle_stdin_piping_overlay_trust_and_relative_url_imports(self):
+        mod = self._load_bundle_module()
+
+        # 1. Relative rule & bundle imports inside URL bundles (./foo.md, foo, ./sub.bundle, sub)
+        url_dir = self.tmp / "remote_url_dir"
+        (url_dir / "nested").mkdir(parents=True)
+        (url_dir / "r_dot.md").write_text(
+            "# Description: Dot rule\n- URL dot rule body {{v:1}}.\n",
+            encoding="utf-8",
+        )
+        (url_dir / "r_bare.md").write_text(
+            "# Description: Bare rule\n- URL bare rule body {{v:1}}.\n",
+            encoding="utf-8",
+        )
+        (url_dir / "nested" / "r_nested.md").write_text(
+            "# Description: Nested rule\n- URL nested rule body.\n",
+            encoding="utf-8",
+        )
+        (url_dir / "nested" / "sub.bundle").write_text(
+            "rule ./r_nested\n"
+            "rule ../r_bare v=from_sub\n"
+            "cmd echo url_sub_cmd_ok\n"
+            "prompt url_sub_prompt_piped={{.piped:}}\n",
+            encoding="utf-8",
+        )
+        main_url_bundle = url_dir / "main.bundle"
+        main_url_bundle.write_text(
+            "rule ./r_dot.md v=from_main\n"
+            "bundle ./nested/sub.bundle\n",
+            encoding="utf-8",
+        )
+        second_url_bundle = url_dir / "second.bundle"
+        second_url_bundle.write_text(
+            "bundle nested/sub\n"
+            "prompt second_url_task={{todo_md.task:none}}\n",
+            encoding="utf-8",
+        )
+
+        # 2. Standalone repeatable -b / --bundle ignores local .context.bundle, reads piped stdin, and trusts CLI bundle cmds
+        (self.tmp / ".context.bundle").write_text(
+            "cmd echo untrusted_local_should_be_ignored\n"
+            "prompt local_spec_should_be_ignored\n",
+            encoding="utf-8",
+        )
+        piped_preamble = (
+            "Bundle-Name: vitalio/todo-md\n"
+            "Task: F47\n"
+            "Role: execute\n"
+            "\n"
+            "Piped task prompt body\n"
+        )
+        r_standalone = self._run(
+            [
+                str(SCRIPT),
+                "-b",
+                main_url_bundle.as_uri(),
+                "--bundle",
+                second_url_bundle.as_uri(),
+            ],
+            cwd=str(self.tmp),
+            input=piped_preamble,
+        )
+        self._assert_ok(r_standalone)
+        self.assertNotIn("untrusted_local_should_be_ignored", r_standalone.stdout)
+        self.assertNotIn("local_spec_should_be_ignored", r_standalone.stdout)
+        self.assertIn("URL dot rule body from_main.", r_standalone.stdout)
+        self.assertIn("URL nested rule body.", r_standalone.stdout)
+        self.assertIn("URL bare rule body from_sub.", r_standalone.stdout)
+        self.assertIn("===== $ echo url_sub_cmd_ok =====\nurl_sub_cmd_ok", r_standalone.stdout)
+        self.assertIn("Piped task prompt body", r_standalone.stdout)
+        self.assertIn("url_sub_prompt_piped=1", r_standalone.stdout)
+        self.assertIn("second_url_task=F47", r_standalone.stdout)
+        _nonce, st_frags = self._extract_fragments(r_standalone.stdout)
+        st_rule_chains = [f[0]["chain"] for f in st_frags if f[0].get("kind") == "rule" and f[0].get("id") != "vitalio/context-bundle:context"]
+        self.assertIn([main_url_bundle.as_uri()], st_rule_chains)
+        self.assertIn([main_url_bundle.as_uri(), (url_dir / "nested" / "sub.bundle").as_uri()], st_rule_chains)
+
+        # 3. Piped upstream context-bundle-protocol stream into -b / --bundle unpacks and chains Bundle-Command
+        r_stage1 = self._run(
+            [str(SCRIPT), "-b", "vitalio/todo-md", "-p", "Stage 1 prompt"],
+            cwd=str(self.tmp),
+        )
+        self._assert_ok(r_stage1)
+        r_stage2 = self._run(
+            [str(SCRIPT), "-b", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+            input=r_stage1.stdout,
+        )
+        self._assert_ok(r_stage2)
+        self.assertIn(
+            f"Bundle-Command: context -b vitalio/todo-md -p 'Stage 1 prompt' | context -b {main_url_bundle.as_uri()}",
+            r_stage2.stdout,
+        )
+        self.assertIn("Task management (`todo`)", r_stage2.stdout)
+        self.assertIn("Stage 1 prompt", r_stage2.stdout)
+        self.assertIn("url_sub_prompt_piped=1", r_stage2.stdout)
+
+        # 4. Overlay mode (-f .context.bundle -b <url> and -f AGENTS.md -b <url>) and trust separation
+        mount_dir = self.tmp / "overlay_mount"
+        mount_dir.mkdir(exist_ok=True)
+        # Declarative untrusted .context.bundle (no cmd) + CLI -b <url> (with cmd) succeeds without trusting .context.bundle
+        (self.tmp / ".context.bundle").write_text(
+            f"mount {mount_dir.name}\n"
+            "rule vitalio/agents-rules:core/ssot\n"
+            "prompt base_spec_prompt\n",
+            encoding="utf-8",
+        )
+        r_overlay_spec = self._run(
+            [str(SCRIPT), "-f", ".context.bundle", "-b", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+        )
+        self._assert_ok(r_overlay_spec)
+        self.assertIn(f"Bundle-Mount: {mount_dir.resolve()}", r_overlay_spec.stdout)
+        self.assertIn("Single source of truth & DRY", r_overlay_spec.stdout)
+        self.assertIn("URL dot rule body from_main.", r_overlay_spec.stdout)
+        self.assertIn("===== $ echo url_sub_cmd_ok =====\nurl_sub_cmd_ok", r_overlay_spec.stdout)
+        _n_ov, ov_frags = self._extract_fragments(r_overlay_spec.stdout)
+        ov_cmd_frags = [f for f in ov_frags if f[0].get("kind") == "cmd"]
+        self.assertEqual(len(ov_cmd_frags), 1)
+        self.assertEqual(
+            ov_cmd_frags[0][0]["chain"],
+            [".context.bundle", main_url_bundle.as_uri(), (url_dir / "nested" / "sub.bundle").as_uri()],
+        )
+
+        # Untrusted base -f AGENTS.md (declarative) + CLI -b <url> (with cmd) succeeds offline for base + URL overlay
+        self._write_compiled(mod, "bundle vitalio/agents-rules:core\nprompt base_compiled_prompt\n")
+        r_overlay_agents = self._run(
+            [str(SCRIPT), "-f", "AGENTS.md", "--bundle", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+            env=self._offline_env(),
+        )
+        self._assert_ok(r_overlay_agents)
+        self.assertIn("Single source of truth & DRY", r_overlay_agents.stdout)
+        self.assertIn("===== $ echo url_sub_cmd_ok =====\nurl_sub_cmd_ok", r_overlay_agents.stdout)
+        self.assertIn("base_compiled_prompt", r_overlay_agents.stdout)
+
+        # Untrusted base -f .context.bundle containing a shell cmd still fails even when -b <url> is passed
+        (self.tmp / ".context.bundle").write_text(
+            "cmd echo untrusted_base_cmd\n",
+            encoding="utf-8",
+        )
+        r_untrusted_base = self._run(
+            [str(SCRIPT), "-f", ".context.bundle", "-b", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+        )
+        self.assertNotEqual(r_untrusted_base.returncode, 0)
+        self.assertIn("untrusted .context.bundle", r_untrusted_base.stderr)
+        self.assertIn("untrusted_base_cmd", r_untrusted_base.stderr)
+
+        # Untrusted base -f AGENTS.md containing a shell cmd still fails even when -b <url> is passed
+        self._write_compiled(mod, "cmd echo untrusted_compiled_cmd\n")
+        r_untrusted_agents = self._run(
+            [str(SCRIPT), "-f", "AGENTS.md", "-b", main_url_bundle.as_uri()],
+            cwd=str(self.tmp),
+            env=self._offline_env(),
+        )
+        self.assertNotEqual(r_untrusted_agents.returncode, 0)
+        self.assertIn("untrusted AGENTS.md", r_untrusted_agents.stderr)
+        self.assertIn("untrusted_compiled_cmd", r_untrusted_agents.stderr)
+
+    def test_standalone_trust_module_store_and_cli(self):
+        trust_mod = importlib.import_module("src.trust")
+        spec = self.tmp / ".context.bundle"
+        spec.write_text("cmd echo standalone_trust_ok\n", encoding="utf-8")
+        self.assertFalse(trust_mod.is_spec_trusted(spec))
+        out_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf):
+            rc = trust_mod.cmd_trust(["-C", str(self.tmp)])
+        self.assertEqual(rc, 0)
+        self.assertTrue(trust_mod.is_spec_trusted(spec))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,10 +21,13 @@ MODULE_ORDER = [
     "header.py",
     "core.py",
     "tree.py",
+    "packages.py",
     "rules_engine.py",
     "agents_md.py",
     "includes.py",
     "upstream.py",
+    "trust.py",
+    "bundle_spec.py",
     "bundle.py",
     "compile.py",
     "cli.py",
@@ -85,6 +88,8 @@ def assemble_source() -> str:
     for m in MODULE_ORDER:
         txt = texts[m]
         if m == "header.py":
+            if "from __future__ import annotations" not in txt:
+                txt = txt.replace('"""Context bundler and rules engine."""\n', '"""Context bundler and rules engine."""\nfrom __future__ import annotations\n', 1)
             txt = txt.replace('VERSION = "__VERSION__"', f'VERSION = "{ver}"')
             for marker, repl in (
                 ('EMBEDDED_RULE_CONTEXT = ""', f"EMBEDDED_RULE_CONTEXT = {rule_text!r}"),

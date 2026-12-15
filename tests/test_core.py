@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Core helper (src/core.py) and standalone module import tests."""
 import importlib
+import importlib.util
 import os
 import sys
 import tempfile
@@ -118,17 +119,27 @@ class TestCoreHelpers(unittest.TestCase):
 
 class TestStandaloneModules(unittest.TestCase):
     def test_every_src_module_imports_standalone(self):
-        for name, attr in (
-            ("header", "HELP_SECTIONS"),
-            ("core", "prog_name"),
-            ("tree", "cmd_tree"),
-            ("rules_engine", "collect_directive_items"),
-            ("bundle", "cmd_bundle"),
-            ("cli", "main"),
-        ):
-            with self.subTest(module=name):
-                mod = importlib.import_module(f"src.{name}")
-                self.assertTrue(hasattr(mod, attr))
+        from tests.helpers import BUILD_PY, ROOT
+
+        spec = importlib.util.spec_from_file_location("build_mod", BUILD_PY)
+        self.assertIsNotNone(spec)
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+
+        src_files = {p.name for p in (ROOT / "src").glob("*.py")}
+        self.assertEqual(set(build.MODULE_ORDER), src_files)
+
+        non_header = [m for m in build.MODULE_ORDER if m != "header.py"]
+        self.assertTrue(non_header)
+        for filename in non_header:
+            stem = filename[:-3]
+            with self.subTest(module=stem):
+                mod = importlib.import_module(f"src.{stem}")
+                self.assertIsNotNone(mod)
+                mirrored_test = ROOT / "tests" / f"test_{stem}.py"
+                self.assertTrue(mirrored_test.is_file(), msg=f"missing mirrored test {mirrored_test}")
+
+        self.assertLess(len(unittest.case.safe_repr("x" * 500)), 200)
 
 
 if __name__ == "__main__":

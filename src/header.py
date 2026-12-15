@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # context-bundle-repo: vitalio/context-bundle
 """Context bundler and rules engine."""
-from __future__ import annotations
 
 import ast
 import fnmatch

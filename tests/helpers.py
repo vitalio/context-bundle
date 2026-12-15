@@ -15,7 +15,11 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.case
+import unittest.util
 from pathlib import Path
+
+unittest.case.safe_repr = lambda obj, short=True: unittest.util.safe_repr(obj, short=short)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "context"
@@ -76,16 +80,24 @@ def _seed_offline_rules_pkg(pkg_dir: Path) -> None:
 
 class AgentsBundleTestCase(unittest.TestCase):
     _bundle_mod: types.ModuleType | None = None
+    _offline_pkg_template: Path | None = None
 
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
-        loader = importlib.machinery.SourceFileLoader("context_bundle_mod", str(SCRIPT))
-        spec = importlib.util.spec_from_loader("context_bundle_mod", loader)
-        assert spec is not None
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
-        cls._bundle_mod = mod
+        if AgentsBundleTestCase._bundle_mod is None:
+            loader = importlib.machinery.SourceFileLoader("context_bundle_mod", str(SCRIPT))
+            spec = importlib.util.spec_from_loader("context_bundle_mod", loader)
+            assert spec is not None
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            AgentsBundleTestCase._bundle_mod = mod
+        cls._bundle_mod = AgentsBundleTestCase._bundle_mod
+        cls_tmp = Path(tempfile.mkdtemp(prefix="ab_pkg_tpl_"))
+        cls.addClassCleanup(shutil.rmtree, cls_tmp, True)
+        tpl_dir = cls_tmp / "offline_rules_pkg"
+        _seed_offline_rules_pkg(tpl_dir)
+        cls._offline_pkg_template = tpl_dir
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ab_test_"))
@@ -94,7 +106,8 @@ class AgentsBundleTestCase(unittest.TestCase):
             for k in ("CONTEXT_BUNDLE_VARS", "CONTEXT_BUNDLE_PLAIN", "XDG_STATE_HOME", "CONTEXT_BUNDLE_TTY")
         }
         pkg_dir = self.tmp / "offline_rules_pkg"
-        _seed_offline_rules_pkg(pkg_dir)
+        assert self._offline_pkg_template is not None
+        shutil.copytree(self._offline_pkg_template, pkg_dir, symlinks=True)
         os.environ["CONTEXT_BUNDLE_CACHE_DIR"] = str(self.tmp / "cache")
         os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"] = str(pkg_dir)
         os.environ["XDG_STATE_HOME"] = str(self.tmp / "state")
@@ -116,6 +129,9 @@ class AgentsBundleTestCase(unittest.TestCase):
         assert mod is not None
         if hasattr(mod, "_REFRESHED"):
             mod._REFRESHED.clear()
+        pkg_mod = sys.modules.get("src.packages")
+        if pkg_mod is not None and hasattr(pkg_mod, "_REFRESHED"):
+            pkg_mod._REFRESHED.clear()
         return mod
 
     def _assert_ok(self, proc: subprocess.CompletedProcess[str]) -> None:
@@ -263,3 +279,21 @@ class AgentsBundleTestCase(unittest.TestCase):
                 buf.append(line)
         self.assertIsNone(active_meta, msg="unclosed part marker at EOF")
         return nonce, fragments
+
+    _DEFAULT_COMPILED_USER = "# Project\n\nUser rules.\n"
+
+    def _write_compiled(self, mod, spec, source_sha=None, user=None):
+        pkg = self.tmp / "offline_rules_pkg"
+        files = {
+            ("vitalio/agents-rules", p.relative_to(pkg).as_posix()): p.read_text(encoding="utf-8")
+            for p in sorted((pkg / "agents").rglob("*"))
+            if p.is_file()
+        }
+        attrs = {"source": ".context.bundle", "sha256": source_sha} if source_sha else {}
+        block = mod.render_compiled_block(mod.CompiledBlock(attrs, spec, files))
+        agents = self.tmp / "AGENTS.md"
+        agents.write_text(mod.replace_compiled_block(self._DEFAULT_COMPILED_USER if user is None else user, block), encoding="utf-8")
+        return agents
+
+    def _offline_env(self):
+        return {k: v for k, v in os.environ.items() if k != "CONTEXT_BUNDLE_LOCAL_PKG_DIR"}

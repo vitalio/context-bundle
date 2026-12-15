@@ -1,19 +1,78 @@
 #!/usr/bin/env python3
 """CLI, build check, installer, and uninstaller tests for context-bundle."""
+import contextlib
 import importlib.util
+import io
 import os
 import re
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
+from src import cli
 from tests.helpers import AgentsBundleTestCase, BUILD_PY, INSTALL_SH, ROOT, SCRIPT
 
 
 class TestCLI(AgentsBundleTestCase):
+    _build_mod = None
+
+    @classmethod
+    def _get_build_mod(cls):
+        if cls._build_mod is None:
+            spec = importlib.util.spec_from_file_location("build_mod", BUILD_PY)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            cls._build_mod = mod
+        return cls._build_mod
+
+    def _run_build_main(self, argv):
+        build = self._get_build_mod()
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc = build.main(list(argv))
+        return subprocess.CompletedProcess(
+            args=["build.py", *argv],
+            returncode=rc,
+            stdout=out_buf.getvalue(),
+            stderr=err_buf.getvalue(),
+        )
+
+    def _run_cli_main(self, argv, *, prog="context", env=None):
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        rc = 0
+        env_ctx = mock.patch.dict(os.environ, env, clear=True) if env is not None else contextlib.nullcontext()
+        with env_ctx, mock.patch.object(sys, "argv", [prog, *argv]), contextlib.redirect_stdout(
+            out_buf
+        ), contextlib.redirect_stderr(err_buf):
+            try:
+                res = cli.main(list(argv))
+                rc = int(res) if isinstance(res, int) else 0
+            except SystemExit as exc:
+                if exc.code is None:
+                    rc = 0
+                elif isinstance(exc.code, int):
+                    rc = exc.code
+                else:
+                    err_buf.write(f"{exc.code}\n")
+                    rc = 1
+        return subprocess.CompletedProcess(
+            args=[prog, *argv],
+            returncode=rc,
+            stdout=out_buf.getvalue(),
+            stderr=err_buf.getvalue(),
+        )
+
     def test_build_check_help_and_version(self):
-        rb = self._run_subprocess([sys.executable, str(BUILD_PY), "--check"], capture_output=True, text=True, check=False)
+        rb = self._run_build_main(["--check"])
         self._assert_ok(rb)
-        rh = self._run_subprocess([str(SCRIPT), "-h"], capture_output=True, text=True, check=False)
+        rb_help = self._run_build_main(["-h"])
+        self._assert_ok(rb_help)
+        self.assertIn("build.py --check", rb_help.stdout)
+        rh = self._run_cli_main(["-h"])
         self._assert_ok(rh)
         self.assertIn("Usage:", rh.stdout)
         self.assertIn("Commands:", rh.stdout)
@@ -56,15 +115,22 @@ class TestCLI(AgentsBundleTestCase):
         self.assertNotIn("--check-update", rh.stdout)
         self.assertNotIn("--self-update", rh.stdout)
         self.assertNotIn("--agents", rh.stdout)
-        rv = self._run_subprocess([str(SCRIPT), "--version"], capture_output=True, text=True, check=False)
+        rv_src = self._run_cli_main(["--version"])
+        self._assert_ok(rv_src)
+        self.assertEqual(rv_src.stdout.strip(), f"context {cli.VERSION}")
+        rv = self._run_in_process([str(SCRIPT), "--version"])
         self._assert_ok(rv)
         ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertEqual(rv.stdout.strip(), f"context {ver}")
+        with self.subTest(case="standalone script process-boundary smoke test"):
+            r_smoke = self._run_subprocess([str(SCRIPT), "--version"], capture_output=True, text=True, check=False)
+            self._assert_ok(r_smoke)
+            self.assertEqual(r_smoke.stdout.strip(), f"context {ver}")
 
     def test_help_width_and_column_alignment(self):
         for flag in ("-h", "--help"):
             with self.subTest(flag=flag):
-                r = self._run_subprocess([str(SCRIPT), flag], capture_output=True, text=True, check=False)
+                r = self._run_cli_main([flag])
                 self._assert_ok(r)
                 self.assertNotIn("{", r.stdout)
                 lines = r.stdout.splitlines()
@@ -120,9 +186,7 @@ class TestCLI(AgentsBundleTestCase):
                 self.assertTrue(opts_lines[-1].startswith("  -h, --help "))
 
     def test_build_strips_internal_imports(self):
-        spec = importlib.util.spec_from_file_location("build_mod", BUILD_PY)
-        build = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(build)
+        build = self._get_build_mod()
         hdr = build.header_import_set("import os\nfrom pathlib import Path\n")
         src = (
             "from __future__ import annotations\n\nimport os\nfrom pathlib import Path\n\n"
@@ -319,13 +383,7 @@ class TestCLI(AgentsBundleTestCase):
         self.assertTrue((new_cache / "packages" / "vitalio" / "agents-rules").is_dir())
 
         with self.subTest(case="cli --uninstall removes binary and cache"):
-            ru = self._run_subprocess(
-                [str(installed_context), "--uninstall"],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            ru = self._run_cli_main(["--uninstall"], prog=str(installed_context), env=env)
             self._assert_ok(ru)
             self.assertFalse(installed_context.exists())
             self.assertFalse(new_cache.exists())
