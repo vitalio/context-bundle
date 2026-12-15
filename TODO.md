@@ -1,1 +1,8 @@
+# 🎯 [NEXT] F52: Keep persistent newline-terminated TTY command log and stream command stderr to terminal
 
+- Bump: `PATCH`
+- In `src/bundle.py` (`_format_cmd_progress()`, `_write_tty_progress()`, `_run_spec_command()`, `_eval_dynamic_expr()`):
+  - Replace transient carriage-return (`\r`) and line-erase (`\r\033[2K`) progress lines with a persistent, newline-terminated TTY log line (`context: $ <cmd>\n`, dimmed with `\033[2m...\033[0m` when `NO_COLOR` is not set and `TERM != "dumb"`, or plain text under `NO_COLOR`) emitted before executing each command and never erased on completion.
+  - Enable `show_progress=True` in `_eval_dynamic_expr()` when evaluating `$(...)` command substitutions for `let` and `file` directives so all executed shell commands during bundle assembly are logged consistently.
+  - Separate command `stderr` from captured bundle `stdout` in `_run_spec_command()` instead of merging `stderr=subprocess.STDOUT`: when an interactive `progress_stream` is active, stream/forward command `stderr` to `progress_stream` (using the stream file descriptor directly when `fileno()` is available for real-time output, or writing captured `stderr` to `progress_stream` when `progress_stream` is an in-memory TTY stream without `fileno()`); keep captured `stdout` clean of diagnostic `stderr` on success (`rc == 0`), and when a command fails (`rc != 0`) with empty `stdout` and non-empty captured `stderr`, include the captured `stderr` in the returned command output.
+- Update unit tests in `tests/test_bundle.py` (`test_cmd_tty_progress_indicator_and_missing_dev_tty_fallback`) to verify persistent newline-terminated log lines (no `\033[2K` erase sequence), `let`/`file` `$(...)` logging, and clean separation of command `stderr` logs from bundle `stdout`.
