@@ -23,7 +23,7 @@ from src.header import (
     VAR_NAME_PATTERN,
 )
 from src.core import embedded_rule_text, prog_name
-from src.tree import _tree_from_args
+from src.tree import _tree_from_args, approx_tokens
 from src.packages import _parse_md_text, set_package_overlay
 from src.rules_engine import (
     _parse_directive_tokens,
@@ -53,7 +53,7 @@ from src.upstream import (
     strip_section_header,
 )
 from src.trust import trust_spec_file
-from src.bundle_spec import _normalize_header_name, _sanitize_header_value, parse_spec
+from src.bundle_spec import CmdOptions, _normalize_header_name, _sanitize_header_value, parse_spec
 
 
 def default_spec_template(prog: str | None = None) -> str:
@@ -64,7 +64,7 @@ def default_spec_template(prog: str | None = None) -> str:
         "#   bundle <owner>/<repo>[:<name>] [key=val ...]",
         "#   rule <owner>/<repo>[:<name...>] [key=val ...]",
         "#   file <path|glob|slice...>  (or file $(<shell command>))",
-        "#   cmd <shell command>",
+        "#   cmd[(k=v,...)] <shell command>",
         "#   prompt <text>",
         "#   let <name>=<value>  (or let <name>=$(<shell command>); bundle-scoped)",
         "#   export <name...>  (promote to session scope and output preamble)",
@@ -261,6 +261,64 @@ def _run_cmd(
     tty_path: str | Path = "/dev/tty",
 ) -> tuple[int, str, int]:
     return _run_spec_command(cmd_str, cwd, show_progress=show_progress, tty_path=tty_path)
+
+
+def _truncate_cmd_output(
+    out: str,
+    opts: CmdOptions,
+) -> tuple[str, bool, str | None]:
+    if not out:
+        return out, False, None
+    max_lines = opts.max_lines
+    max_tokens = opts.max_tokens
+    if max_lines <= 0 and max_tokens <= 0:
+        return out, False, None
+    lines = out.split("\n")
+    total_lines = len(lines)
+    total_tokens = approx_tokens(out)
+    exceeds_lines = max_lines > 0 and total_lines > max_lines
+    exceeds_tokens = max_tokens > 0 and total_tokens > max_tokens
+    if not exceeds_lines and not exceeds_tokens:
+        return out, False, None
+
+    candidate_count = min(total_lines, max_lines) if max_lines > 0 else total_lines
+    max_chars = max_tokens * 4
+    kept_count = candidate_count
+    hit_tokens = False
+    acc_chars = 0
+    if max_tokens > 0:
+        kept_count = 0
+        for idx in range(candidate_count):
+            add_chars = len(lines[idx]) + (1 if idx > 0 else 0)
+            if acc_chars + add_chars > max_chars:
+                hit_tokens = True
+                break
+            acc_chars += add_chars
+            kept_count += 1
+
+    if hit_tokens and (kept_count == 0 or not "\n".join(lines[:kept_count]).strip()):
+        prefix = "\n".join(lines[:kept_count]) + ("\n" if kept_count > 0 else "")
+        rem_chars = max(0, max_chars - len(prefix))
+        kept_text = prefix + lines[kept_count][:rem_chars]
+        omitted_text = out[len(kept_text) :]
+        omitted_lines = total_lines - kept_count
+        limit_desc = f"max_tokens={max_tokens}"
+    else:
+        kept_text = "\n".join(lines[:kept_count])
+        omitted_text = "\n".join(lines[kept_count:])
+        omitted_lines = total_lines - kept_count
+        limit_desc = f"max_tokens={max_tokens}" if hit_tokens else f"max_lines={max_lines}"
+
+    omitted_tokens = approx_tokens(omitted_text)
+    trailer = (
+        f"\n... [truncated {omitted_lines} lines (~{omitted_tokens} tokens) "
+        f"exceeding {limit_desc}; run command in Workdir to inspect full output]"
+    )
+    warn_msg = (
+        f"command output truncated ({omitted_lines} lines, ~{omitted_tokens} tokens omitted, "
+        f"exceeding {limit_desc})"
+    )
+    return kept_text + trailer, True, warn_msg
 
 
 def _compiled_block_of(path: Path) -> CompiledBlock | None:
@@ -530,6 +588,7 @@ def _assemble_bundle(
 
     spec_rules: list[tuple[str, str, str, list[str]]] = []
     rule_invariance: dict[str, bool] = {}
+    cmd_options_iter = iter(runtime_state.get("cmd_options", []))  # type: ignore[arg-type]
 
     for kind, val, cond_expr, entry_chain in entries:
         if kind == "directive":
@@ -558,7 +617,8 @@ def _assemble_bundle(
                 )
             )
         elif kind == "cmd":
-            middle_items.append(("cmd", (val, list(entry_chain))))
+            cmd_opts = next(cmd_options_iter, CmdOptions())
+            middle_items.append(("cmd", (val, list(entry_chain), cmd_opts)))
         elif kind in ("export", "workdir", "mount", "header"):
             pass
         elif kind == "file":
@@ -658,10 +718,15 @@ def _assemble_bundle(
             if records is not None:
                 records.append(dict(up_meta))
         elif m_kind == "cmd":
-            cmd_val, cmd_chain = m_payload  # type: ignore[misc]
+            cmd_val, cmd_chain, cmd_opts = m_payload  # type: ignore[misc]
             rc, out, elapsed_ms = _run_cmd(cmd_val, wdir)
             if rc != 0:
                 warnings.append(f"command exited {rc}: {cmd_val}")
+            if cmd_opts.nonempty and rc == 0 and not out.strip():
+                continue
+            out, was_truncated, trunc_warn = _truncate_cmd_output(out, cmd_opts)
+            if trunc_warn is not None:
+                warnings.append(f"{trunc_warn}: {cmd_val}")
             cmd_meta: dict[str, object] = {
                 "kind": "cmd",
                 "name": cmd_val,
@@ -669,6 +734,8 @@ def _assemble_bundle(
                 "rc": rc,
                 "ms": elapsed_ms,
             }
+            if was_truncated:
+                cmd_meta["truncated"] = True
             wrapped_cmd = wrap_bundle_fragment(fragment_boundary, cmd_meta, f"===== $ {cmd_val} =====\n{out}")
             section_blocks.append(f"{wrapped_cmd}\n")
             if records is not None:

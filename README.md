@@ -12,7 +12,8 @@ composes cleanly in Unix pipelines.
 
 - **Declarative `.bundle` directive language:** compose remote or local
   `bundle` and `rule` specs, include `file` globs and `path:START-END` slices,
-  capture `cmd` outputs, append `prompt` text, manage `let` and `export`
+  capture token-budgeted `cmd[(k=v, ...)]` outputs, append `prompt` text,
+  manage `let` and `export`
   variables, configure root `header`, `workdir`, and `mount` directives, branch
   with `if`/`elif`/`else` (`|`, `and`/`or`, unary `<key>`/`!<key>`) and `.var`
   engine builtins, and verify shell and root header execution via unified
@@ -217,7 +218,27 @@ exact top-down declaration order:
   `<path>:START-END`, and overlapping or whole-file spans are merged at first
   occurrence. Empty `file` after variable expansion (such as
   `file {{extra_files}}` when unset) is a no-op.
-- `cmd <shell command>` runs a command in `Workdir` and includes its output.
+- `cmd[(k=v, ...)] <shell command>` runs a command in `Workdir` and includes
+  its `stdout`. Optional parenthesized `k=v` parameters attach directly to the
+  `cmd` keyword before whitespace (accepting comma- and/or whitespace-separated
+  `k=v` pairs after `{{var}}` / `{{var:default}}` interpolation; unknown keys,
+  malformed `cmd(...)` syntax, or invalid values fail fast with exit status
+  `2`):
+  - `max_tokens=<N>`: non-negative integer token budget (default `16000`; `0`
+    disables token truncation).
+  - `max_lines=<N>`: non-negative integer line budget (default `0` =
+    unlimited).
+  - `nonempty=0|1`: boolean flag (default `0`; when `1`, omits the `cmd`
+    fragment if `rc == 0` and stripped `stdout` is empty, while still emitting
+    the fragment and `stderr` warning whenever `rc != 0`).
+  When `stdout` exceeds an active `max_lines > 0` or `max_tokens > 0` limit,
+  output is truncated on a line boundary preserving leading lines (clamping
+  line 1 if line 1 alone exceeds `max_tokens`) with a
+  `... [truncated <omitted_lines> lines (~<omitted_tokens> tokens) exceeding <limit>; run command in Workdir to inspect full output]`
+  trailer, `"truncated": true` on the `cmd` fragment JSON metadata, and a
+  `stderr` warning. `cmd(...)` options are stripped before storing, hashing,
+  and executing `<shell command>` so `trusted.json`,
+  `===== $ <shell command> =====`, and `name` use the pure `<shell command>`.
   Every command in `cmd`, `let <k>=$(<cmd>)`, or `file $(<cmd>)` (including
   `context --tree`, across the root spec, local child bundles, and referenced
   external bundles) requires the root `.context.bundle` `(realpath, sha256)`
@@ -361,7 +382,8 @@ the assembled body sections (`===== Rules =====`,
   Marker payloads use the 4 canonical `kind` values (`rule`, `file`, `cmd`,
   `prompt`), `id` (for `rule`) or `name` (for `file` and `cmd`), `chain` (`[]`
   for root directives and CLI inputs, or ordered inclusion path of bundle
-  specifiers), and `rc` / `ms` (for `cmd`).
+  specifiers), and `rc` / `ms` (plus optional `"truncated": true` when output
+  was truncated, for `cmd`).
 - **Plain output (`--plain`):** Pass `--plain` or set `CONTEXT_BUNDLE_PLAIN=1`
   to omit transport and root system `Bundle-*` headers and JSON fragment
   markers when plain Markdown/text output is requested.

@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import re
 import shlex
+import sys
 from pathlib import Path
 
-from src.header import SPEC_FILE_NAME
+from src.header import DEFAULT_MAX_CMD_TOKENS, SPEC_FILE_NAME
 from src.core import prog_name
 from src.packages import (
     _is_external_bundle_source,
@@ -30,7 +31,133 @@ from src.trust import (
     _ensure_root_spec_trusted,
     _extract_directive_shell_template,
     _extract_subshell_command,
+    _split_cmd_directive_raw,
 )
+
+
+class CmdOptions:
+    """Per-directive options for cmd[(k=v, ...)] <shell command>."""
+
+    def __init__(
+        self,
+        max_tokens: int = DEFAULT_MAX_CMD_TOKENS,
+        max_lines: int = 0,
+        nonempty: bool = False,
+    ) -> None:
+        self.max_tokens = max_tokens
+        self.max_lines = max_lines
+        self.nonempty = nonempty
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, CmdOptions):
+            return NotImplemented
+        return (
+            self.max_tokens == other.max_tokens
+            and self.max_lines == other.max_lines
+            and self.nonempty == other.nonempty
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"CmdOptions(max_tokens={self.max_tokens}, "
+            f"max_lines={self.max_lines}, nonempty={self.nonempty})"
+        )
+
+
+def _fail_cmd_directive(prog: str, msg: str) -> None:
+    sys.stderr.write(f"{prog}: {msg}\n")
+    raise SystemExit(2)
+
+
+def _is_cmd_directive_line(line: str) -> bool:
+    return _split_cmd_directive_raw(line)[0]
+
+
+def _parse_cmd_options(opts_raw: str, line: str, bundle_label: str, prog: str) -> CmdOptions:
+    stripped_opts = opts_raw.strip()
+    if not stripped_opts:
+        _fail_cmd_directive(
+            prog,
+            f"malformed cmd(...) directive in {bundle_label}: {line!r} (empty options; expected key=value)",
+        )
+    tokens: list[str] = []
+    for comma_part in stripped_opts.split(","):
+        seg = comma_part.strip()
+        if not seg:
+            _fail_cmd_directive(
+                prog,
+                f"malformed cmd(...) directive in {bundle_label}: {line!r} (empty option around ',')",
+            )
+        tokens.extend(seg.split())
+    max_tokens = DEFAULT_MAX_CMD_TOKENS
+    max_lines = 0
+    nonempty = False
+    for tok in tokens:
+        if "=" not in tok:
+            _fail_cmd_directive(
+                prog,
+                f"malformed cmd(...) option {tok!r} in {bundle_label}: {line!r} (expected key=value)",
+            )
+        k, v = tok.split("=", 1)
+        if not k:
+            _fail_cmd_directive(
+                prog,
+                f"malformed cmd(...) option {tok!r} in {bundle_label}: {line!r} (expected key=value)",
+            )
+        if k in ("max_tokens", "max_lines"):
+            if not re.fullmatch(r"[0-9]+", v):
+                _fail_cmd_directive(
+                    prog,
+                    f"invalid {k} value {v!r} in {bundle_label}: {line!r} (expected non-negative integer)",
+                )
+            ival = int(v)
+            if k == "max_tokens":
+                max_tokens = ival
+            else:
+                max_lines = ival
+        elif k == "nonempty":
+            if v not in ("0", "1"):
+                _fail_cmd_directive(
+                    prog,
+                    f"invalid nonempty value {v!r} in {bundle_label}: {line!r} (expected 0 or 1)",
+                )
+            nonempty = v == "1"
+        else:
+            _fail_cmd_directive(
+                prog,
+                f"unknown cmd(...) option {k!r} in {bundle_label}: {line!r} "
+                f"(supported: max_tokens, max_lines, nonempty)",
+            )
+    return CmdOptions(max_tokens=max_tokens, max_lines=max_lines, nonempty=nonempty)
+
+
+def _parse_cmd_directive(
+    raw_line: str,
+    bvars: dict[str, str] | None,
+    bundle_label: str,
+    prog: str,
+) -> tuple[str, CmdOptions] | None:
+    rendered_line = _render_rule_vars(raw_line, bvars).strip() if bvars is not None else raw_line.strip()
+    is_cmd, opts_raw, cmd_str, err = _split_cmd_directive_raw(raw_line)
+    if not is_cmd:
+        if bvars is None:
+            return None
+        is_cmd, opts_raw, cmd_str, err = _split_cmd_directive_raw(rendered_line)
+        if not is_cmd:
+            return None
+    if err is not None:
+        _fail_cmd_directive(prog, f"malformed cmd(...) directive in {bundle_label}: {rendered_line!r} ({err})")
+    assert cmd_str is not None
+    final_cmd = _render_rule_vars(cmd_str, bvars).strip() if bvars is not None else cmd_str.strip()
+    if opts_raw is None:
+        return final_cmd, CmdOptions()
+    if not final_cmd:
+        _fail_cmd_directive(
+            prog,
+            f"malformed cmd(...) directive in {bundle_label}: {rendered_line!r} (missing shell command after ')')",
+        )
+    final_opts = _render_rule_vars(opts_raw, bvars) if bvars is not None else opts_raw
+    return final_cmd, _parse_cmd_options(final_opts, rendered_line, bundle_label, prog)
 
 
 def _bundle_spec_run_cmd(*args, **kwargs):
@@ -228,6 +355,9 @@ def _static_inspect_root_trust_ast(
                         break
                 continue
             raw_line = str(payload)
+            raw_is_cmd, raw_opts, _raw_cmd, raw_err = _split_cmd_directive_raw(raw_line)
+            if raw_is_cmd and (raw_err is not None or (raw_opts is not None and "{{" not in raw_line)):
+                _parse_cmd_directive(raw_line, None, bundle_label, prog)
             line = _render_rule_vars(raw_line, sim_vars).strip()
             shell_info = _extract_directive_shell_template(line)
             if shell_info is not None:
@@ -351,6 +481,7 @@ def _parse_spec_pass(
     seen_header_keys: set[str] = set()
     seen_mount_directive = False
     warnings_out: list[str] = rt_state.setdefault("warnings", [])  # type: ignore[assignment]
+    cmd_options_out: list[CmdOptions] = rt_state.setdefault("cmd_options", [])  # type: ignore[assignment]
 
     def apply_workdir_path(raw_wpath: str, via_header: bool, raw_line: str) -> None:
         nonlocal cur_wdir, seen_workdir_in_pass, seen_workdir_via_directive
@@ -603,13 +734,27 @@ def _parse_spec_pass(
                         bundle_label=bundle_label if is_external else None,
                     )
                     entries.append(("file", clean_item, cond_expr, list(cur_chain)))
-            elif line == "cmd" or line.startswith("cmd "):
-                if shell_info is not None:
+            elif _is_cmd_directive_line(raw_line) or _is_cmd_directive_line(line):
+                _r_cmd, raw_opts, raw_cmd_tmpl, raw_err = _split_cmd_directive_raw(raw_line)
+                if not prepass_only or raw_err is not None or (raw_opts is not None and "{{" not in raw_line):
+                    parsed_cmd = _parse_cmd_directive(raw_line, bvars, bundle_label, prog)
+                else:
+                    parsed_cmd = None
+                eff_cmd_str = (
+                    parsed_cmd[0]
+                    if parsed_cmd is not None
+                    else (_render_rule_vars(raw_cmd_tmpl, bvars).strip() if raw_cmd_tmpl else "")
+                )
+                if eff_cmd_str:
                     _ensure_root_spec_trusted(
-                        root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                        root_spec_file,
+                        trust_state,
+                        f"command {eff_cmd_str!r}{origin_s}",
+                        prog,
                     )
-                    if not prepass_only:
-                        entries.append(("cmd", shell_info[1], cond_expr, list(cur_chain)))
+                if not prepass_only and parsed_cmd is not None and parsed_cmd[0]:
+                    cmd_options_out.append(parsed_cmd[1])
+                    entries.append(("cmd", parsed_cmd[0], cond_expr, list(cur_chain)))
             elif line == "rule" or line.startswith("rule "):
                 parts = shlex.split(line)
                 targets, vmap = _parse_rule_directive_tokens(
@@ -814,6 +959,7 @@ def parse_spec(
         )
 
     # Pass 2: declaration-order content collection with resolved session_vars and wdir from Pass 1
+    rt_state["cmd_options"] = []
     pass2_live: dict[str, str] = dict(init_cli)
     out_entries = _parse_spec_pass(
         text,

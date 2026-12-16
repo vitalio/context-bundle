@@ -95,7 +95,7 @@ class TestCLI(AgentsBundleTestCase):
             "bundle <target> [k=v ...]",
             "rule <target...> [k=v ...]",
             "file <path|glob|slice> | $(cmd)",
-            "cmd <shell command>",
+            "cmd[(k=v,...)] <shell command>",
             "prompt <text>",
             "let <name>=<val> | $(<cmd>)",
             "export <name...>",
@@ -111,6 +111,8 @@ class TestCLI(AgentsBundleTestCase):
         self.assertIn("local agents/ and .context.bundle", flat_help)
         self.assertIn("Bundle-Workdir: <path>", flat_help)
         self.assertIn("root Bundle-* headers (via 'header')", flat_help)
+        self.assertIn("max_tokens=16000, max_lines=0, nonempty=0|1", flat_help)
+        self.assertIn("optional truncated", flat_help)
         self.assertNotIn("vitalio/agents-rules", rh.stdout)
         self.assertNotIn("--check-update", rh.stdout)
         self.assertNotIn("--self-update", rh.stdout)
@@ -542,6 +544,47 @@ class TestCLI(AgentsBundleTestCase):
             self._assert_ok(r_up_new)
             self.assertIn("-> 99.0.0", r_up_new.stdout)
             self.assertIn("VERSION = '99.0.0'", installed_bin.read_text(encoding="utf-8"))
+
+
+    def test_cmd_options_cli_errors_plain_truncation_and_gitattributes(self):
+        gitattrs = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+        self.assertIn("context -diff", [ln.strip() for ln in gitattrs if ln.strip()])
+
+        repo = self.tmp / "cli_cmd_opts"
+        repo.mkdir()
+        spec = repo / ".context.bundle"
+        for bad_line, expected_err in (
+            ("cmd(foo=1) printf ok\n", "unknown cmd(...) option 'foo'"),
+            ("cmd(max_tokens=-5) printf ok\n", "invalid max_tokens value '-5'"),
+            ("cmd(nonempty=yes) printf ok\n", "invalid nonempty value 'yes'"),
+            ("cmd() printf ok\n", "empty options"),
+            ("cmd(max_lines=2\n", "missing closing ')'"),
+        ):
+            with self.subTest(bad_line=bad_line.strip()):
+                spec.write_text(bad_line, encoding="utf-8")
+                r_bad = self._run([str(SCRIPT)], cwd=str(repo))
+                self.assertEqual(r_bad.returncode, 2, msg=r_bad.stderr)
+                self.assertIn(expected_err, r_bad.stderr)
+
+        spec.write_text(
+            "cmd(max_lines={{lim:2}}) printf 'l1\\nl2\\nl3\\nl4\\n'\n"
+            "cmd(nonempty=1) true\n",
+            encoding="utf-8",
+        )
+        self._trust(repo)
+        r_ok = self._run([str(SCRIPT), "--plain"], cwd=str(repo))
+        self._assert_ok(r_ok)
+        self.assertIn(
+            "l1\nl2\n... [truncated 2 lines (~2 tokens) exceeding max_lines=2; "
+            "run command in Workdir to inspect full output]",
+            r_ok.stdout,
+        )
+        self.assertNotIn("===== $ true =====", r_ok.stdout)
+        self.assertIn("warning: command output truncated (2 lines, ~2 tokens omitted, exceeding max_lines=2)", r_ok.stderr)
+
+        r_bad_interp = self._run([str(SCRIPT), "lim=not_int"], cwd=str(repo))
+        self.assertEqual(r_bad_interp.returncode, 2, msg=r_bad_interp.stderr)
+        self.assertIn("invalid max_lines value 'not_int'", r_bad_interp.stderr)
 
 
 if __name__ == "__main__":

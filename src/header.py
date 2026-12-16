@@ -34,6 +34,7 @@ EMBEDDED_RULE_ID = "vitalio/context-bundle:context"
 EMBEDDED_RULE_BUNDLE = ""
 EMBEDDED_BUNDLE_RULE_NAME = "bundle"
 PROTOCOL_VERSION = "1"
+DEFAULT_MAX_CMD_TOKENS = 16000
 RULES_HEADER = "===== Rules ====="
 PROMPT_HEADER = "===== Prompt ====="
 VAR_NAME_PATTERN = r"(?:\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"
@@ -149,8 +150,9 @@ HELP_SECTIONS = (
                 "(confined to .workdir; requires --trust for $(...))",
             ),
             (
-                "cmd <shell command>",
-                "Run a shell command in .workdir and capture stdout (requires --trust)",
+                "cmd[(k=v,...)] <shell command>",
+                "Run a shell command in .workdir and capture stdout (options: "
+                "max_tokens=16000, max_lines=0, nonempty=0|1; requires --trust)",
             ),
             ("prompt <text>", "Append text to the Prompt section"),
             (
@@ -196,7 +198,8 @@ HELP_SECTIONS = (
                 "Fragment markers",
                 "Wraps rules, files, commands, and prompts in "
                 "<!-- bundle:<nonce>:part <json> --> and <!-- bundle:<nonce>:end --> "
-                "(kinds: rule, file, cmd, prompt; fields: kind, id/name, chain, rc, ms)",
+                "(kinds: rule, file, cmd, prompt; fields: kind, id/name, chain, rc, ms, "
+                "optional truncated)",
             ),
             (
                 "Plain mode",

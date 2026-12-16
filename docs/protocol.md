@@ -112,7 +112,8 @@ The JSON metadata object uses four canonical `kind` values:
      slice).
 3. `cmd` — `{"kind": "cmd", "name": "<shell_cmd>", "chain": [...], "rc": 0, "ms": 12}`
    - Captures command output (`===== $ <shell_cmd> =====`), exit code `rc`,
-     and elapsed wall time `ms`.
+     elapsed wall time `ms`, and optional `"truncated": true` when `stdout` was
+     truncated.
 4. `prompt` — `{"kind": "prompt", "chain": [...], ...}`
    - Preserves upstream prompt fragment metadata (`id`, `name`, `chain`) and
      places the `===== Prompt =====` heading at the start of the first prompt

@@ -517,6 +517,14 @@ class TestTrust(AgentsBundleTestCase):
             ("cmd", "echo hello", "cmd echo hello", "command 'echo hello'"),
         )
         self.assertEqual(
+            mod._extract_directive_shell_template("cmd(max_tokens=500, nonempty=1) echo hello"),
+            ("cmd", "echo hello", "cmd echo hello", "command 'echo hello'"),
+        )
+        self.assertEqual(
+            mod._extract_directive_shell_template("cmd(max_tokens={{lim:500}}) git diff --stat"),
+            ("cmd", "git diff --stat", "cmd git diff --stat", "command 'git diff --stat'"),
+        )
+        self.assertEqual(
             mod._extract_directive_shell_template(sub_let),
             ("let", "printf hi", "let x=" + "$" + "(printf hi)", "command substitution '" + "$" + "(printf hi)'"),
         )
@@ -528,7 +536,18 @@ class TestTrust(AgentsBundleTestCase):
             mod._extract_directive_shell_template("header Bundle-Pre-Run: make check"),
             ("header", "Bundle-Pre-Run: make check", "header Bundle-Pre-Run: make check", "'header Bundle-Pre-Run: make check'"),
         )
-        for non_shell in ("cmd   ", "let x=literal", sub_let_empty, "file README.md", "header   ", "prompt hi"):
+        for non_shell in (
+            "cmd   ",
+            "cmd() echo hi",
+            "cmd(max_tokens=10)   ",
+            "cmd(max_tokens=10)echo hi",
+            "cmd(max_tokens=10 echo hi",
+            "let x=literal",
+            sub_let_empty,
+            "file README.md",
+            "header   ",
+            "prompt hi",
+        ):
             self.assertIsNone(mod._extract_directive_shell_template(non_shell))
 
     def test_compiled_agents_md_trust_tracks_block_only(self):
@@ -721,6 +740,56 @@ class TestTrust(AgentsBundleTestCase):
             rc = trust_mod.cmd_trust(["-C", str(self.tmp)])
         self.assertEqual(rc, 0)
         self.assertTrue(trust_mod.is_spec_trusted(spec))
+
+
+    def test_cmd_options_strip_from_trust_templates_and_external_digest(self):
+        pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
+        ext_bundle = pkg_dir / "agents" / "ext_opts.bundle"
+        ext_bundle.write_text(
+            "cmd(max_tokens=100, nonempty=1) printf ext_opts_clean\n",
+            encoding="utf-8",
+        )
+        repo = self.tmp / "trust_cmd_opts_repo"
+        repo.mkdir()
+        spec = repo / ".context.bundle"
+        spec.write_text(
+            "bundle vitalio/agents-rules:ext_opts\n"
+            "cmd(max_lines=5, nonempty=1) printf root_opts_clean\n",
+            encoding="utf-8",
+        )
+        r_untrusted = self._run([str(SCRIPT)], cwd=str(repo))
+        self.assertNotEqual(r_untrusted.returncode, 0)
+        self.assertIn("command 'printf root_opts_clean'", r_untrusted.stderr)
+        self.assertIn("cmd printf ext_opts_clean (external bundle vitalio/agents-rules:ext_opts)", r_untrusted.stderr)
+        self.assertIn("cmd printf root_opts_clean", r_untrusted.stderr)
+        self.assertNotIn("cmd(max_tokens", r_untrusted.stderr)
+        self.assertNotIn("cmd(max_lines", r_untrusted.stderr)
+
+        self._trust(repo)
+        mod = self._load_bundle_module()
+        digest_before = mod._load_trusted_store()[str(spec.resolve())]
+
+        # Changing cmd(...) limits in external bundle keeps command-tree trust digest unchanged
+        ext_bundle.write_text(
+            "cmd(max_tokens=5000 max_lines=40 nonempty=0) printf ext_opts_clean\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(mod.is_spec_trusted(spec))
+        self.assertEqual(mod._spec_sha256(spec), digest_before)
+        r_trusted = self._run([str(SCRIPT)], cwd=str(repo))
+        self._assert_ok(r_trusted)
+        self.assertIn("===== $ printf ext_opts_clean =====\next_opts_clean", r_trusted.stdout)
+        self.assertIn("===== $ printf root_opts_clean =====\nroot_opts_clean", r_trusted.stdout)
+
+        # Modifying the underlying shell command in external bundle invalidates trust
+        ext_bundle.write_text(
+            "cmd(max_tokens=5000) printf ext_opts_tampered\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(mod.is_spec_trusted(spec))
+        r_tampered = self._run([str(SCRIPT)], cwd=str(repo))
+        self.assertNotEqual(r_tampered.returncode, 0)
+        self.assertIn("cmd printf ext_opts_tampered", r_tampered.stderr)
 
 
 if __name__ == "__main__":

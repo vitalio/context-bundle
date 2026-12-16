@@ -847,6 +847,122 @@ class TestBundle(AgentsBundleTestCase):
         self.assertTrue(len(frags) >= 5)
 
 
+    def test_cmd_output_truncation_default_budget_and_nonempty_filtering(self):
+        mod = self._load_bundle_module()
+
+        # 1. Default max_tokens=16000 truncates oversized plain cmd, while max_tokens=0 keeps full output
+        big_lines = [f"row-{i:04d}-" + ("x" * 71) for i in range(1000)]  # ~80 chars/line -> ~20,250 tokens
+        big_out = "\n".join(big_lines)
+
+        def fake_big_cmd(cmd_str, cwd, **kwargs):
+            if cmd_str == "emit_single_huge":
+                return 0, "S" * 200, 1
+            if cmd_str == "emit_leading_blank_huge":
+                return 0, "\n" + ("B" * 200), 1
+            return 0, big_out, 3
+
+        records_default: list[dict[str, object]] = []
+        with mock.patch.object(mod, "_run_cmd", side_effect=fake_big_cmd):
+            body_def, warns_def = mod.build_bundle(
+                work_dir=self.tmp,
+                spec_text=(
+                    "cmd emit_big_default\n"
+                    "cmd(max_tokens=0) emit_big_unlimited\n"
+                    "cmd(max_tokens=10) emit_single_huge\n"
+                    "cmd(max_tokens=10) emit_leading_blank_huge\n"
+                ),
+                records=records_default,
+            )
+        _, frags_def = self._extract_fragments(body_def)
+        cmd_map = {m["name"]: (m, b) for m, b in frags_def if m["kind"] == "cmd"}
+
+        def_meta, def_body = cmd_map["emit_big_default"]
+        self.assertIs(def_meta.get("truncated"), True)
+        self.assertTrue(def_body.startswith("===== $ emit_big_default =====\nrow-0000-"))
+        def_tail = def_body[-220:]
+        self.assertIn("exceeding max_tokens=16000; run command in Workdir to inspect full output]", def_tail)
+        self.assertNotIn("row-0999-", def_tail)
+        self.assertTrue(any("exceeding max_tokens=16000): emit_big_default" in w for w in warns_def))
+
+        unlim_meta, unlim_body = cmd_map["emit_big_unlimited"]
+        self.assertNotIn("truncated", unlim_meta)
+        self.assertEqual(unlim_body.count("row-0999-"), 1)
+        self.assertEqual(unlim_body.count("[truncated "), 0)
+
+        single_meta, single_body = cmd_map["emit_single_huge"]
+        self.assertIs(single_meta.get("truncated"), True)
+        self.assertEqual(
+            single_body,
+            "===== $ emit_single_huge =====\n" + ("S" * 40)
+            + "\n... [truncated 1 lines (~40 tokens) exceeding max_tokens=10; "
+            "run command in Workdir to inspect full output]",
+        )
+
+        blank_meta, blank_body = cmd_map["emit_leading_blank_huge"]
+        self.assertIs(blank_meta.get("truncated"), True)
+        self.assertEqual(
+            blank_body,
+            "===== $ emit_leading_blank_huge =====\n\n" + ("B" * 39)
+            + "\n... [truncated 1 lines (~41 tokens) exceeding max_tokens=10; "
+            "run command in Workdir to inspect full output]",
+        )
+
+        rec_by_name = {r["name"]: r for r in records_default if r.get("kind") == "cmd"}
+        self.assertIs(rec_by_name["emit_big_default"].get("truncated"), True)
+        self.assertNotIn("truncated", rec_by_name["emit_big_unlimited"])
+
+        # 2. End-to-end max_lines, max_tokens line-boundary, exact-limit pass-through, and nonempty=0|1
+        (self.tmp / ".context.bundle").write_text(
+            "cmd(max_lines=3) printf 'a1\\na2\\na3\\na4\\na5\\n'\n"
+            "cmd(max_lines=3) printf 'exact1\\nexact2\\nexact3\\n'\n"
+            "cmd(max_lines=10, max_tokens=5) printf 'abcdefgh\\nabcdefgh\\nabcdefgh\\nabcdefgh\\n'\n"
+            "cmd(nonempty=1) printf '   \\n\\t  '\n"
+            "cmd(nonempty=0) true\n"
+            "cmd(nonempty=1) printf 'kept_nonempty\\n'\n"
+            "cmd(nonempty=1) exit 5\n",
+            encoding="utf-8",
+        )
+        self._trust()
+        r_e2e = self._run([str(SCRIPT)], cwd=str(self.tmp))
+        self._assert_ok(r_e2e)
+        _, e2e_frags = self._extract_fragments(r_e2e.stdout)
+        e2e_cmds = {m["name"]: (m, b) for m, b in e2e_frags if m["kind"] == "cmd"}
+
+        self.assertNotIn("printf '   \\n\\t  '", e2e_cmds)
+        self.assertIn("true", e2e_cmds)
+        self.assertNotIn("truncated", e2e_cmds["true"][0])
+        self.assertEqual(e2e_cmds["printf 'kept_nonempty\\n'"][1], "===== $ printf 'kept_nonempty\\n' =====\nkept_nonempty")
+
+        ml_meta, ml_body = e2e_cmds["printf 'a1\\na2\\na3\\na4\\na5\\n'"]
+        self.assertIs(ml_meta.get("truncated"), True)
+        self.assertEqual(
+            ml_body,
+            "===== $ printf 'a1\\na2\\na3\\na4\\na5\\n' =====\na1\na2\na3\n"
+            "... [truncated 2 lines (~2 tokens) exceeding max_lines=3; "
+            "run command in Workdir to inspect full output]",
+        )
+
+        ex_meta, ex_body = e2e_cmds["printf 'exact1\\nexact2\\nexact3\\n'"]
+        self.assertNotIn("truncated", ex_meta)
+        self.assertEqual(ex_body, "===== $ printf 'exact1\\nexact2\\nexact3\\n' =====\nexact1\nexact2\nexact3")
+
+        comb_meta, comb_body = e2e_cmds["printf 'abcdefgh\\nabcdefgh\\nabcdefgh\\nabcdefgh\\n'"]
+        self.assertIs(comb_meta.get("truncated"), True)
+        self.assertEqual(
+            comb_body,
+            "===== $ printf 'abcdefgh\\nabcdefgh\\nabcdefgh\\nabcdefgh\\n' =====\nabcdefgh\nabcdefgh\n"
+            "... [truncated 2 lines (~5 tokens) exceeding max_tokens=5; "
+            "run command in Workdir to inspect full output]",
+        )
+
+        fail_meta, fail_body = e2e_cmds["exit 5"]
+        self.assertEqual(fail_meta["rc"], 5)
+        self.assertIn("===== $ exit 5 =====", fail_body)
+        self.assertIn("warning: command exited 5: exit 5", r_e2e.stderr)
+        self.assertIn("warning: command output truncated (2 lines, ~2 tokens omitted, exceeding max_lines=3)", r_e2e.stderr)
+        self.assertIn("warning: command output truncated (2 lines, ~5 tokens omitted, exceeding max_tokens=5)", r_e2e.stderr)
+
+
 class TestCompiledSource(AgentsBundleTestCase):
     SPEC = "bundle vitalio/agents-rules\nfile AGENTS.md\n"
 

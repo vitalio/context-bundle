@@ -35,13 +35,50 @@ def _extract_subshell_command(expr: str) -> str | None:
     return None
 
 
+def _split_cmd_directive_raw(raw_line: str) -> tuple[bool, str | None, str | None, str | None]:
+    stripped = raw_line.strip()
+    if stripped == "cmd":
+        return True, None, "", None
+    if stripped.startswith("cmd") and len(stripped) > 3 and stripped[3].isspace():
+        return True, None, stripped[3:].strip(), None
+    if not stripped.startswith("cmd("):
+        return False, None, None, None
+    brace_depth = 0
+    close_idx = -1
+    idx = 4
+    n = len(stripped)
+    while idx < n:
+        if stripped[idx : idx + 2] == "{{":
+            brace_depth += 1
+            idx += 2
+            continue
+        if brace_depth > 0 and stripped[idx : idx + 2] == "}}":
+            brace_depth -= 1
+            idx += 2
+            continue
+        if brace_depth == 0 and stripped[idx] == ")":
+            close_idx = idx
+            break
+        idx += 1
+    if close_idx == -1:
+        return True, None, None, "missing closing ')'"
+    opts_raw = stripped[4:close_idx]
+    after = stripped[close_idx + 1 :]
+    if not after:
+        return True, opts_raw, None, "missing shell command after ')'"
+    if not after[0].isspace():
+        return True, opts_raw, None, "expected whitespace after ')'"
+    return True, opts_raw, after.strip(), None
+
+
 def _extract_directive_shell_template(raw_line: str) -> tuple[str, str, str, str] | None:
     stripped = raw_line.strip()
-    if stripped.startswith("cmd "):
-        cmd_str = stripped[4:].strip()
-        if cmd_str:
+    is_cmd, opts_raw, cmd_str, cmd_err = _split_cmd_directive_raw(stripped)
+    if is_cmd:
+        if cmd_err is None and cmd_str and (opts_raw is None or opts_raw.strip()):
             return ("cmd", cmd_str, f"cmd {cmd_str}", f"command {cmd_str!r}")
-    elif stripped.startswith("let "):
+        return None
+    if stripped.startswith("let "):
         assign = stripped[4:].strip()
         if "=" in assign:
             k, v_expr = assign.split("=", 1)

@@ -1,4 +1,4 @@
-# 🎯 [NEXT] F53: Add cmd(k=v) directive options with default max_tokens truncation and mark built executable -diff
+# 🔎 [REVIEW] F53: Add cmd(k=v) directive options with default max_tokens truncation and mark built executable -diff — *Added cmd(k=v) directive options (max_tokens=16000 default, max_lines, nonempty), line-boundary truncation with fragment metadata, and .gitattributes context -diff*
 
 - Depends on: B8
 - Bump: `MINOR`

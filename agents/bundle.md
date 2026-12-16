@@ -24,11 +24,21 @@
     directives in `.bundle` specs are confined to `.workdir` (rejecting paths,
     globs, or symlinks outside the repository), and overlapping or whole-file
     spans merge at first occurrence.
-  - `cmd <shell command>`: execute a command in `.workdir` and include its
-    output (`===== $ <cmd> =====`). Every `cmd`, `let <k>=$(<cmd>)`,
-    `file $(<cmd>)`, and root `header` across the root spec and any child or
-    external bundle requires a trusted `(realpath, sha256)` command-tree digest
-    via `{{cmd:context}} --trust`.
+  - `cmd[(k=v, ...)] <shell command>`: execute a command in `.workdir` and
+    include its `stdout` (`===== $ <cmd> =====`). Optional parenthesized `k=v`
+    parameters attach directly to `cmd` before whitespace (comma- and/or
+    whitespace-separated after `{{var}}` / `{{var:default}}` interpolation;
+    unknown keys, malformed `cmd(...)` syntax, or invalid values exit `2`):
+    `max_tokens=<N>` (default `16000`; `0` = unlimited) and `max_lines=<N>`
+    (default `0` = unlimited) truncate oversized output on a line boundary
+    (clamping line 1 if it alone exceeds `max_tokens`) with a
+    `... [truncated ...]` trailer, `"truncated": true` in fragment metadata,
+    and a `stderr` warning; `nonempty=0|1` (default `0`) omits `rc == 0` empty
+    output while still emitting `rc != 0` failures. `cmd(...)` options are
+    stripped before hashing and execution so `trusted.json`, section headers,
+    and `name` use the pure `<shell command>`. Every `cmd`,
+    `let <k>=$(<cmd>)`, `file $(<cmd>)`, and root `header` across the root spec
+    and any child or external bundle requires `{{cmd:context}} --trust`.
   - `prompt <text>`: append text to the `===== Prompt =====` section.
   - `let <name>=<value>` or `let <name>=$(<cmd>)`: set or rebind a lexically
     scoped bundle-local variable. `inherited_vars` (from CLI `k=v`,

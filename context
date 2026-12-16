@@ -32,9 +32,10 @@ PRODUCER_NAME = "vitalio/context-bundle"
 EMBEDDED_RULE_CONTEXT = '# Description: Context bundler repository file tree and rule catalog inspection\n- Context bundler & rules engine (`{{cmd:context}}`):\n  - Repository file tree:\n    `{{cmd:context}} --tree [DIR] [-x DIR] [--max-lines N] [--max-tokens N]`\n    (use instead of `find`/`ls` for directory structure; pins `AGENTS.md`).\n  - Bundle authoring & catalog inspection: run `{{cmd:context}} --list [pkg]` to\n    inspect available bundles, rules, `.var` builtins, and `let` parameters\n    under `agents/`, and `{{cmd:context}} -h` for the `.bundle` directive\n    reference.\n'
 EMBEDDED_RULE_NAME = "context"
 EMBEDDED_RULE_ID = "vitalio/context-bundle:context"
-EMBEDDED_RULE_BUNDLE = '# Description: Declarative .context.bundle and .bundle directive language reference\n- Declarative `.context.bundle` & `.bundle` directive reference (`{{cmd:context}}`):\n  - Evaluation & comment stripping: blank lines and `#` comments are ignored;\n    root `workdir` / `header bundle-workdir` and exported session variables\n    resolve in Pass 1 (pre-pass) before content collection in Pass 2; `file`\n    and `cmd` fragments assemble in exact top-down declaration order.\n  - `bundle <owner>/<repo>[@<ref>][:<name|path>] [k=v ...]` (or `./path`,\n    `../path`, or `http(s)://` / `file://` URL): include a composite bundle\n    from `agents/` (`<repo>.bundle` or `default.bundle` for `<owner>/<repo>`,\n    `<domain>.bundle`, `<domain>/<domain>.bundle`, or `<domain>/default.bundle`\n    for `:<domain>`, or an explicit package-relative path). Relative targets\n    inside a URL bundle resolve against the parent bundle\'s base URL directory;\n    circular references fail fast.\n  - `rule <owner>/<repo>[@<ref>][:<name|path>...] [k=v ...]` (or `./path`,\n    `../path`, `<skill_dir>`, or URL): include one or more atomic `.md` rules\n    or `SKILL.md` files from `agents/` or `skills/` (`<repo>.md`, `default.md`,\n    or the sole rule in `agents/*.md` for package shorthand; comma-separated\n    `<pkg>:<r1>,<r2>` or space-separated `<pkg>:<r1> <r2>` sharing `<pkg>`;\n    strips leading `# Description:` or YAML `--- ... ---` frontmatter and\n    renders `{{var}}` / `{{var:default}}` placeholders).\n  - `file <path|glob|slice...>` or `file $(<cmd>)`: include space-separated\n    repository files, globs (`*`, `?`, `[`, `**`), 1-based inclusive line\n    slices (`path:START-END` or `path:LINE`), or command output. All `file`\n    directives in `.bundle` specs are confined to `.workdir` (rejecting paths,\n    globs, or symlinks outside the repository), and overlapping or whole-file\n    spans merge at first occurrence.\n  - `cmd <shell command>`: execute a command in `.workdir` and include its\n    output (`===== $ <cmd> =====`). Every `cmd`, `let <k>=$(<cmd>)`,\n    `file $(<cmd>)`, and root `header` across the root spec and any child or\n    external bundle requires a trusted `(realpath, sha256)` command-tree digest\n    via `{{cmd:context}} --trust`.\n  - `prompt <text>`: append text to the `===== Prompt =====` section.\n  - `let <name>=<value>` or `let <name>=$(<cmd>)`: set or rebind a lexically\n    scoped bundle-local variable. `inherited_vars` (from CLI `k=v`,\n    `CONTEXT_BUNDLE_VARS`, upstream pipe, parent bundle, or earlier sibling\n    `export`) are frozen on bundle entry and take precedence; any local\n    `<name> not in inherited_vars` can be rebound top-to-bottom within the\n    same bundle without leaking to parent/sibling bundles or output headers.\n  - `export <name...>`: promote variables to session scope in Pass 1 and emit\n    non-empty values as single-line `Title-Kebab-Case` context headers in the\n    output preamble. Exporting reserved `Bundle-*` headers or leading-dot\n    `.var` builtins is rejected.\n  - Root-only directives (valid only in root `.context.bundle`):\n    - `workdir <path>` (at most once; syntactic sugar for\n      `header bundle-workdir <path>`): resolve `<path>` relative to `.dir`,\n      switch `.workdir` (`wdir`) in Pass 1, and recompute `.vcs`.\n    - `mount <path...>` (repeatable; syntactic sugar for\n      `header bundle-mount <path...>`): resolve existing files or directories\n      relative to `.dir`, deduplicate in declaration order, and emit\n      `Bundle-Mount: <abs_1>, <abs_2>, ...`.\n    - `header <Key>[:] <Value>` (requires `{{cmd:context}} --trust`): set a\n      Tier 2 root system header (`Bundle-Workdir`, `Bundle-Mount`,\n      `Bundle-Pre-Run`, `Bundle-Post-Run`) or a Tier 3 context header\n      (overriding any `export` of the same normalized key), collapsing\n      `\\r`/`\\n`/`\\0` into single spaces. Reserved Tier 1 transport headers\n      (`Bundle-Protocol`, `Bundle-Boundary`, `Bundle-Name`, `Bundle-Command`)\n      and `header` directives in child/external bundles are ignored with a\n      warning on `stderr`.\n  - `if <cond>` / `elif <cond>` (or `else if <cond>`) / `else`: guard 4-space\n    indented blocks (no trailing `:`, no `endif`). Condition grammar:\n    - Unary predicates: `<key>` (non-empty) and `!<key>` (empty/unset); empty\n      `<key>=` and `<key>!=` comparisons are rejected.\n    - Value alternatives: `<key>=<v1>|<v2>` (`in`) and `<key>!=<v1>|<v2>`\n      (`not in`) using `|` as the sole separator (comma `,` in condition values\n      is rejected), with `{{var:default}}` interpolation per option.\n    - Boolean operators: explicit `and` and `or` (`and` binds tighter than\n      `or`; adjacent predicates without `and`/`or` are rejected).\n  - Read-only `.var` builtins & producer namespaces: `.os` (`linux`, `macos`),\n    `.vcs` (`git`, `cvs`, `""`), `.piped` (`"1"` when `stdin` has prompt text,\n    else `""`), `.workdir` (resolved target working directory), and `.dir`\n    (resolved root `.context.bundle` directory). Piped `stdin` preambles with\n    `Bundle-Name: <owner>/<repo>` namespace every non-`Bundle-*` header under\n    `<owner>.<repo>.<key>` and unambiguous `<repo>.<key>`.\n'
+EMBEDDED_RULE_BUNDLE = '# Description: Declarative .context.bundle and .bundle directive language reference\n- Declarative `.context.bundle` & `.bundle` directive reference (`{{cmd:context}}`):\n  - Evaluation & comment stripping: blank lines and `#` comments are ignored;\n    root `workdir` / `header bundle-workdir` and exported session variables\n    resolve in Pass 1 (pre-pass) before content collection in Pass 2; `file`\n    and `cmd` fragments assemble in exact top-down declaration order.\n  - `bundle <owner>/<repo>[@<ref>][:<name|path>] [k=v ...]` (or `./path`,\n    `../path`, or `http(s)://` / `file://` URL): include a composite bundle\n    from `agents/` (`<repo>.bundle` or `default.bundle` for `<owner>/<repo>`,\n    `<domain>.bundle`, `<domain>/<domain>.bundle`, or `<domain>/default.bundle`\n    for `:<domain>`, or an explicit package-relative path). Relative targets\n    inside a URL bundle resolve against the parent bundle\'s base URL directory;\n    circular references fail fast.\n  - `rule <owner>/<repo>[@<ref>][:<name|path>...] [k=v ...]` (or `./path`,\n    `../path`, `<skill_dir>`, or URL): include one or more atomic `.md` rules\n    or `SKILL.md` files from `agents/` or `skills/` (`<repo>.md`, `default.md`,\n    or the sole rule in `agents/*.md` for package shorthand; comma-separated\n    `<pkg>:<r1>,<r2>` or space-separated `<pkg>:<r1> <r2>` sharing `<pkg>`;\n    strips leading `# Description:` or YAML `--- ... ---` frontmatter and\n    renders `{{var}}` / `{{var:default}}` placeholders).\n  - `file <path|glob|slice...>` or `file $(<cmd>)`: include space-separated\n    repository files, globs (`*`, `?`, `[`, `**`), 1-based inclusive line\n    slices (`path:START-END` or `path:LINE`), or command output. All `file`\n    directives in `.bundle` specs are confined to `.workdir` (rejecting paths,\n    globs, or symlinks outside the repository), and overlapping or whole-file\n    spans merge at first occurrence.\n  - `cmd[(k=v, ...)] <shell command>`: execute a command in `.workdir` and\n    include its `stdout` (`===== $ <cmd> =====`). Optional parenthesized `k=v`\n    parameters attach directly to `cmd` before whitespace (comma- and/or\n    whitespace-separated after `{{var}}` / `{{var:default}}` interpolation;\n    unknown keys, malformed `cmd(...)` syntax, or invalid values exit `2`):\n    `max_tokens=<N>` (default `16000`; `0` = unlimited) and `max_lines=<N>`\n    (default `0` = unlimited) truncate oversized output on a line boundary\n    (clamping line 1 if it alone exceeds `max_tokens`) with a\n    `... [truncated ...]` trailer, `"truncated": true` in fragment metadata,\n    and a `stderr` warning; `nonempty=0|1` (default `0`) omits `rc == 0` empty\n    output while still emitting `rc != 0` failures. `cmd(...)` options are\n    stripped before hashing and execution so `trusted.json`, section headers,\n    and `name` use the pure `<shell command>`. Every `cmd`,\n    `let <k>=$(<cmd>)`, `file $(<cmd>)`, and root `header` across the root spec\n    and any child or external bundle requires `{{cmd:context}} --trust`.\n  - `prompt <text>`: append text to the `===== Prompt =====` section.\n  - `let <name>=<value>` or `let <name>=$(<cmd>)`: set or rebind a lexically\n    scoped bundle-local variable. `inherited_vars` (from CLI `k=v`,\n    `CONTEXT_BUNDLE_VARS`, upstream pipe, parent bundle, or earlier sibling\n    `export`) are frozen on bundle entry and take precedence; any local\n    `<name> not in inherited_vars` can be rebound top-to-bottom within the\n    same bundle without leaking to parent/sibling bundles or output headers.\n  - `export <name...>`: promote variables to session scope in Pass 1 and emit\n    non-empty values as single-line `Title-Kebab-Case` context headers in the\n    output preamble. Exporting reserved `Bundle-*` headers or leading-dot\n    `.var` builtins is rejected.\n  - Root-only directives (valid only in root `.context.bundle`):\n    - `workdir <path>` (at most once; syntactic sugar for\n      `header bundle-workdir <path>`): resolve `<path>` relative to `.dir`,\n      switch `.workdir` (`wdir`) in Pass 1, and recompute `.vcs`.\n    - `mount <path...>` (repeatable; syntactic sugar for\n      `header bundle-mount <path...>`): resolve existing files or directories\n      relative to `.dir`, deduplicate in declaration order, and emit\n      `Bundle-Mount: <abs_1>, <abs_2>, ...`.\n    - `header <Key>[:] <Value>` (requires `{{cmd:context}} --trust`): set a\n      Tier 2 root system header (`Bundle-Workdir`, `Bundle-Mount`,\n      `Bundle-Pre-Run`, `Bundle-Post-Run`) or a Tier 3 context header\n      (overriding any `export` of the same normalized key), collapsing\n      `\\r`/`\\n`/`\\0` into single spaces. Reserved Tier 1 transport headers\n      (`Bundle-Protocol`, `Bundle-Boundary`, `Bundle-Name`, `Bundle-Command`)\n      and `header` directives in child/external bundles are ignored with a\n      warning on `stderr`.\n  - `if <cond>` / `elif <cond>` (or `else if <cond>`) / `else`: guard 4-space\n    indented blocks (no trailing `:`, no `endif`). Condition grammar:\n    - Unary predicates: `<key>` (non-empty) and `!<key>` (empty/unset); empty\n      `<key>=` and `<key>!=` comparisons are rejected.\n    - Value alternatives: `<key>=<v1>|<v2>` (`in`) and `<key>!=<v1>|<v2>`\n      (`not in`) using `|` as the sole separator (comma `,` in condition values\n      is rejected), with `{{var:default}}` interpolation per option.\n    - Boolean operators: explicit `and` and `or` (`and` binds tighter than\n      `or`; adjacent predicates without `and`/`or` are rejected).\n  - Read-only `.var` builtins & producer namespaces: `.os` (`linux`, `macos`),\n    `.vcs` (`git`, `cvs`, `""`), `.piped` (`"1"` when `stdin` has prompt text,\n    else `""`), `.workdir` (resolved target working directory), and `.dir`\n    (resolved root `.context.bundle` directory). Piped `stdin` preambles with\n    `Bundle-Name: <owner>/<repo>` namespace every non-`Bundle-*` header under\n    `<owner>.<repo>.<key>` and unambiguous `<repo>.<key>`.\n'
 EMBEDDED_BUNDLE_RULE_NAME = "bundle"
 PROTOCOL_VERSION = "1"
+DEFAULT_MAX_CMD_TOKENS = 16000
 RULES_HEADER = "===== Rules ====="
 PROMPT_HEADER = "===== Prompt ====="
 VAR_NAME_PATTERN = r"(?:\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"
@@ -150,8 +151,9 @@ HELP_SECTIONS = (
                 "(confined to .workdir; requires --trust for $(...))",
             ),
             (
-                "cmd <shell command>",
-                "Run a shell command in .workdir and capture stdout (requires --trust)",
+                "cmd[(k=v,...)] <shell command>",
+                "Run a shell command in .workdir and capture stdout (options: "
+                "max_tokens=16000, max_lines=0, nonempty=0|1; requires --trust)",
             ),
             ("prompt <text>", "Append text to the Prompt section"),
             (
@@ -197,7 +199,8 @@ HELP_SECTIONS = (
                 "Fragment markers",
                 "Wraps rules, files, commands, and prompts in "
                 "<!-- bundle:<nonce>:part <json> --> and <!-- bundle:<nonce>:end --> "
-                "(kinds: rule, file, cmd, prompt; fields: kind, id/name, chain, rc, ms)",
+                "(kinds: rule, file, cmd, prompt; fields: kind, id/name, chain, rc, ms, "
+                "optional truncated)",
             ),
             (
                 "Plain mode",
@@ -3322,13 +3325,50 @@ def _extract_subshell_command(expr: str) -> str | None:
     return None
 
 
+def _split_cmd_directive_raw(raw_line: str) -> tuple[bool, str | None, str | None, str | None]:
+    stripped = raw_line.strip()
+    if stripped == "cmd":
+        return True, None, "", None
+    if stripped.startswith("cmd") and len(stripped) > 3 and stripped[3].isspace():
+        return True, None, stripped[3:].strip(), None
+    if not stripped.startswith("cmd("):
+        return False, None, None, None
+    brace_depth = 0
+    close_idx = -1
+    idx = 4
+    n = len(stripped)
+    while idx < n:
+        if stripped[idx : idx + 2] == "{{":
+            brace_depth += 1
+            idx += 2
+            continue
+        if brace_depth > 0 and stripped[idx : idx + 2] == "}}":
+            brace_depth -= 1
+            idx += 2
+            continue
+        if brace_depth == 0 and stripped[idx] == ")":
+            close_idx = idx
+            break
+        idx += 1
+    if close_idx == -1:
+        return True, None, None, "missing closing ')'"
+    opts_raw = stripped[4:close_idx]
+    after = stripped[close_idx + 1 :]
+    if not after:
+        return True, opts_raw, None, "missing shell command after ')'"
+    if not after[0].isspace():
+        return True, opts_raw, None, "expected whitespace after ')'"
+    return True, opts_raw, after.strip(), None
+
+
 def _extract_directive_shell_template(raw_line: str) -> tuple[str, str, str, str] | None:
     stripped = raw_line.strip()
-    if stripped.startswith("cmd "):
-        cmd_str = stripped[4:].strip()
-        if cmd_str:
+    is_cmd, opts_raw, cmd_str, cmd_err = _split_cmd_directive_raw(stripped)
+    if is_cmd:
+        if cmd_err is None and cmd_str and (opts_raw is None or opts_raw.strip()):
             return ("cmd", cmd_str, f"cmd {cmd_str}", f"command {cmd_str!r}")
-    elif stripped.startswith("let "):
+        return None
+    if stripped.startswith("let "):
         assign = stripped[4:].strip()
         if "=" in assign:
             k, v_expr = assign.split("=", 1)
@@ -3773,6 +3813,131 @@ def cmd_trust(argv: list[str] | None = None) -> int:
     return 0
 
 
+class CmdOptions:
+    """Per-directive options for cmd[(k=v, ...)] <shell command>."""
+
+    def __init__(
+        self,
+        max_tokens: int = DEFAULT_MAX_CMD_TOKENS,
+        max_lines: int = 0,
+        nonempty: bool = False,
+    ) -> None:
+        self.max_tokens = max_tokens
+        self.max_lines = max_lines
+        self.nonempty = nonempty
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, CmdOptions):
+            return NotImplemented
+        return (
+            self.max_tokens == other.max_tokens
+            and self.max_lines == other.max_lines
+            and self.nonempty == other.nonempty
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"CmdOptions(max_tokens={self.max_tokens}, "
+            f"max_lines={self.max_lines}, nonempty={self.nonempty})"
+        )
+
+
+def _fail_cmd_directive(prog: str, msg: str) -> None:
+    sys.stderr.write(f"{prog}: {msg}\n")
+    raise SystemExit(2)
+
+
+def _is_cmd_directive_line(line: str) -> bool:
+    return _split_cmd_directive_raw(line)[0]
+
+
+def _parse_cmd_options(opts_raw: str, line: str, bundle_label: str, prog: str) -> CmdOptions:
+    stripped_opts = opts_raw.strip()
+    if not stripped_opts:
+        _fail_cmd_directive(
+            prog,
+            f"malformed cmd(...) directive in {bundle_label}: {line!r} (empty options; expected key=value)",
+        )
+    tokens: list[str] = []
+    for comma_part in stripped_opts.split(","):
+        seg = comma_part.strip()
+        if not seg:
+            _fail_cmd_directive(
+                prog,
+                f"malformed cmd(...) directive in {bundle_label}: {line!r} (empty option around ',')",
+            )
+        tokens.extend(seg.split())
+    max_tokens = DEFAULT_MAX_CMD_TOKENS
+    max_lines = 0
+    nonempty = False
+    for tok in tokens:
+        if "=" not in tok:
+            _fail_cmd_directive(
+                prog,
+                f"malformed cmd(...) option {tok!r} in {bundle_label}: {line!r} (expected key=value)",
+            )
+        k, v = tok.split("=", 1)
+        if not k:
+            _fail_cmd_directive(
+                prog,
+                f"malformed cmd(...) option {tok!r} in {bundle_label}: {line!r} (expected key=value)",
+            )
+        if k in ("max_tokens", "max_lines"):
+            if not re.fullmatch(r"[0-9]+", v):
+                _fail_cmd_directive(
+                    prog,
+                    f"invalid {k} value {v!r} in {bundle_label}: {line!r} (expected non-negative integer)",
+                )
+            ival = int(v)
+            if k == "max_tokens":
+                max_tokens = ival
+            else:
+                max_lines = ival
+        elif k == "nonempty":
+            if v not in ("0", "1"):
+                _fail_cmd_directive(
+                    prog,
+                    f"invalid nonempty value {v!r} in {bundle_label}: {line!r} (expected 0 or 1)",
+                )
+            nonempty = v == "1"
+        else:
+            _fail_cmd_directive(
+                prog,
+                f"unknown cmd(...) option {k!r} in {bundle_label}: {line!r} "
+                f"(supported: max_tokens, max_lines, nonempty)",
+            )
+    return CmdOptions(max_tokens=max_tokens, max_lines=max_lines, nonempty=nonempty)
+
+
+def _parse_cmd_directive(
+    raw_line: str,
+    bvars: dict[str, str] | None,
+    bundle_label: str,
+    prog: str,
+) -> tuple[str, CmdOptions] | None:
+    rendered_line = _render_rule_vars(raw_line, bvars).strip() if bvars is not None else raw_line.strip()
+    is_cmd, opts_raw, cmd_str, err = _split_cmd_directive_raw(raw_line)
+    if not is_cmd:
+        if bvars is None:
+            return None
+        is_cmd, opts_raw, cmd_str, err = _split_cmd_directive_raw(rendered_line)
+        if not is_cmd:
+            return None
+    if err is not None:
+        _fail_cmd_directive(prog, f"malformed cmd(...) directive in {bundle_label}: {rendered_line!r} ({err})")
+    assert cmd_str is not None
+    final_cmd = _render_rule_vars(cmd_str, bvars).strip() if bvars is not None else cmd_str.strip()
+    if opts_raw is None:
+        return final_cmd, CmdOptions()
+    if not final_cmd:
+        _fail_cmd_directive(
+            prog,
+            f"malformed cmd(...) directive in {bundle_label}: {rendered_line!r} (missing shell command after ')')",
+        )
+    final_opts = _render_rule_vars(opts_raw, bvars) if bvars is not None else opts_raw
+    return final_cmd, _parse_cmd_options(final_opts, rendered_line, bundle_label, prog)
+
+
 def _bundle_spec_run_cmd(*args, **kwargs):
     fn = globals().get("_run_spec_command")
     if fn is None:
@@ -3968,6 +4133,9 @@ def _static_inspect_root_trust_ast(
                         break
                 continue
             raw_line = str(payload)
+            raw_is_cmd, raw_opts, _raw_cmd, raw_err = _split_cmd_directive_raw(raw_line)
+            if raw_is_cmd and (raw_err is not None or (raw_opts is not None and "{{" not in raw_line)):
+                _parse_cmd_directive(raw_line, None, bundle_label, prog)
             line = _render_rule_vars(raw_line, sim_vars).strip()
             shell_info = _extract_directive_shell_template(line)
             if shell_info is not None:
@@ -4091,6 +4259,7 @@ def _parse_spec_pass(
     seen_header_keys: set[str] = set()
     seen_mount_directive = False
     warnings_out: list[str] = rt_state.setdefault("warnings", [])  # type: ignore[assignment]
+    cmd_options_out: list[CmdOptions] = rt_state.setdefault("cmd_options", [])  # type: ignore[assignment]
 
     def apply_workdir_path(raw_wpath: str, via_header: bool, raw_line: str) -> None:
         nonlocal cur_wdir, seen_workdir_in_pass, seen_workdir_via_directive
@@ -4343,13 +4512,27 @@ def _parse_spec_pass(
                         bundle_label=bundle_label if is_external else None,
                     )
                     entries.append(("file", clean_item, cond_expr, list(cur_chain)))
-            elif line == "cmd" or line.startswith("cmd "):
-                if shell_info is not None:
+            elif _is_cmd_directive_line(raw_line) or _is_cmd_directive_line(line):
+                _r_cmd, raw_opts, raw_cmd_tmpl, raw_err = _split_cmd_directive_raw(raw_line)
+                if not prepass_only or raw_err is not None or (raw_opts is not None and "{{" not in raw_line):
+                    parsed_cmd = _parse_cmd_directive(raw_line, bvars, bundle_label, prog)
+                else:
+                    parsed_cmd = None
+                eff_cmd_str = (
+                    parsed_cmd[0]
+                    if parsed_cmd is not None
+                    else (_render_rule_vars(raw_cmd_tmpl, bvars).strip() if raw_cmd_tmpl else "")
+                )
+                if eff_cmd_str:
                     _ensure_root_spec_trusted(
-                        root_spec_file, trust_state, f"{shell_info[3]}{origin_s}", prog
+                        root_spec_file,
+                        trust_state,
+                        f"command {eff_cmd_str!r}{origin_s}",
+                        prog,
                     )
-                    if not prepass_only:
-                        entries.append(("cmd", shell_info[1], cond_expr, list(cur_chain)))
+                if not prepass_only and parsed_cmd is not None and parsed_cmd[0]:
+                    cmd_options_out.append(parsed_cmd[1])
+                    entries.append(("cmd", parsed_cmd[0], cond_expr, list(cur_chain)))
             elif line == "rule" or line.startswith("rule "):
                 parts = shlex.split(line)
                 targets, vmap = _parse_rule_directive_tokens(
@@ -4554,6 +4737,7 @@ def parse_spec(
         )
 
     # Pass 2: declaration-order content collection with resolved session_vars and wdir from Pass 1
+    rt_state["cmd_options"] = []
     pass2_live: dict[str, str] = dict(init_cli)
     out_entries = _parse_spec_pass(
         text,
@@ -4615,7 +4799,7 @@ def default_spec_template(prog: str | None = None) -> str:
         "#   bundle <owner>/<repo>[:<name>] [key=val ...]",
         "#   rule <owner>/<repo>[:<name...>] [key=val ...]",
         "#   file <path|glob|slice...>  (or file $(<shell command>))",
-        "#   cmd <shell command>",
+        "#   cmd[(k=v,...)] <shell command>",
         "#   prompt <text>",
         "#   let <name>=<value>  (or let <name>=$(<shell command>); bundle-scoped)",
         "#   export <name...>  (promote to session scope and output preamble)",
@@ -4812,6 +4996,64 @@ def _run_cmd(
     tty_path: str | Path = "/dev/tty",
 ) -> tuple[int, str, int]:
     return _run_spec_command(cmd_str, cwd, show_progress=show_progress, tty_path=tty_path)
+
+
+def _truncate_cmd_output(
+    out: str,
+    opts: CmdOptions,
+) -> tuple[str, bool, str | None]:
+    if not out:
+        return out, False, None
+    max_lines = opts.max_lines
+    max_tokens = opts.max_tokens
+    if max_lines <= 0 and max_tokens <= 0:
+        return out, False, None
+    lines = out.split("\n")
+    total_lines = len(lines)
+    total_tokens = approx_tokens(out)
+    exceeds_lines = max_lines > 0 and total_lines > max_lines
+    exceeds_tokens = max_tokens > 0 and total_tokens > max_tokens
+    if not exceeds_lines and not exceeds_tokens:
+        return out, False, None
+
+    candidate_count = min(total_lines, max_lines) if max_lines > 0 else total_lines
+    max_chars = max_tokens * 4
+    kept_count = candidate_count
+    hit_tokens = False
+    acc_chars = 0
+    if max_tokens > 0:
+        kept_count = 0
+        for idx in range(candidate_count):
+            add_chars = len(lines[idx]) + (1 if idx > 0 else 0)
+            if acc_chars + add_chars > max_chars:
+                hit_tokens = True
+                break
+            acc_chars += add_chars
+            kept_count += 1
+
+    if hit_tokens and (kept_count == 0 or not "\n".join(lines[:kept_count]).strip()):
+        prefix = "\n".join(lines[:kept_count]) + ("\n" if kept_count > 0 else "")
+        rem_chars = max(0, max_chars - len(prefix))
+        kept_text = prefix + lines[kept_count][:rem_chars]
+        omitted_text = out[len(kept_text) :]
+        omitted_lines = total_lines - kept_count
+        limit_desc = f"max_tokens={max_tokens}"
+    else:
+        kept_text = "\n".join(lines[:kept_count])
+        omitted_text = "\n".join(lines[kept_count:])
+        omitted_lines = total_lines - kept_count
+        limit_desc = f"max_tokens={max_tokens}" if hit_tokens else f"max_lines={max_lines}"
+
+    omitted_tokens = approx_tokens(omitted_text)
+    trailer = (
+        f"\n... [truncated {omitted_lines} lines (~{omitted_tokens} tokens) "
+        f"exceeding {limit_desc}; run command in Workdir to inspect full output]"
+    )
+    warn_msg = (
+        f"command output truncated ({omitted_lines} lines, ~{omitted_tokens} tokens omitted, "
+        f"exceeding {limit_desc})"
+    )
+    return kept_text + trailer, True, warn_msg
 
 
 def _compiled_block_of(path: Path) -> CompiledBlock | None:
@@ -5081,6 +5323,7 @@ def _assemble_bundle(
 
     spec_rules: list[tuple[str, str, str, list[str]]] = []
     rule_invariance: dict[str, bool] = {}
+    cmd_options_iter = iter(runtime_state.get("cmd_options", []))  # type: ignore[arg-type]
 
     for kind, val, cond_expr, entry_chain in entries:
         if kind == "directive":
@@ -5109,7 +5352,8 @@ def _assemble_bundle(
                 )
             )
         elif kind == "cmd":
-            middle_items.append(("cmd", (val, list(entry_chain))))
+            cmd_opts = next(cmd_options_iter, CmdOptions())
+            middle_items.append(("cmd", (val, list(entry_chain), cmd_opts)))
         elif kind in ("export", "workdir", "mount", "header"):
             pass
         elif kind == "file":
@@ -5209,10 +5453,15 @@ def _assemble_bundle(
             if records is not None:
                 records.append(dict(up_meta))
         elif m_kind == "cmd":
-            cmd_val, cmd_chain = m_payload  # type: ignore[misc]
+            cmd_val, cmd_chain, cmd_opts = m_payload  # type: ignore[misc]
             rc, out, elapsed_ms = _run_cmd(cmd_val, wdir)
             if rc != 0:
                 warnings.append(f"command exited {rc}: {cmd_val}")
+            if cmd_opts.nonempty and rc == 0 and not out.strip():
+                continue
+            out, was_truncated, trunc_warn = _truncate_cmd_output(out, cmd_opts)
+            if trunc_warn is not None:
+                warnings.append(f"{trunc_warn}: {cmd_val}")
             cmd_meta: dict[str, object] = {
                 "kind": "cmd",
                 "name": cmd_val,
@@ -5220,6 +5469,8 @@ def _assemble_bundle(
                 "rc": rc,
                 "ms": elapsed_ms,
             }
+            if was_truncated:
+                cmd_meta["truncated"] = True
             wrapped_cmd = wrap_bundle_fragment(fragment_boundary, cmd_meta, f"===== $ {cmd_val} =====\n{out}")
             section_blocks.append(f"{wrapped_cmd}\n")
             if records is not None:

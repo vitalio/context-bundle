@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Two-pass .bundle spec evaluation, lexical/session variables, workdir, and mount tests for context-bundle."""
+import contextlib
 import importlib
+import io
 import os
 import re
 import sys
@@ -950,6 +952,99 @@ class TestBundleSpec(AgentsBundleTestCase):
             runtime_state=rt_state,
         )
         self.assertEqual([e[1] for e in entries if e[0] == "prompt"], ["val=standalone_ok"])
+
+
+    def test_cmd_directive_option_parsing_interpolation_and_validation(self):
+        spec_mod = importlib.import_module("src.bundle_spec")
+        hdr_mod = importlib.import_module("src.header")
+        self.assertEqual(hdr_mod.DEFAULT_MAX_CMD_TOKENS, 16000)
+
+        child = self.tmp / "export_cmd_limits.bundle"
+        child.write_text(
+            "let exported_tok=320\n"
+            "export exported_tok\n",
+            encoding="utf-8",
+        )
+        spec_text = (
+            "let local_lines=12\n"
+            "cmd git status -sb\n"
+            "cmd (printf subshell_ok)\n"
+            "cmd(max_tokens={{exported_tok}}, max_lines={{local_lines}}, nonempty=1) git diff --stat\n"
+            "cmd(max_tokens=0 max_lines={{cli_lines:25}} nonempty=0) printf space_sep\n"
+            "cmd(max_tokens=90,nonempty=1) printf tight_comma\n"
+            f"bundle {child.as_posix()}\n"
+        )
+        rt: dict[str, object] = {}
+        entries = spec_mod.parse_spec(
+            spec_text,
+            work_dir=self.tmp,
+            cli_vars={"cli_lines": "40"},
+            runtime_state=rt,
+        )
+        cmd_entries = [val for kind, val, _cond, _chain in entries if kind == "cmd"]
+        self.assertEqual(
+            cmd_entries,
+            [
+                "git status -sb",
+                "(printf subshell_ok)",
+                "git diff --stat",
+                "printf space_sep",
+                "printf tight_comma",
+            ],
+        )
+        self.assertEqual(
+            rt["cmd_options"],
+            [
+                spec_mod.CmdOptions(max_tokens=16000, max_lines=0, nonempty=False),
+                spec_mod.CmdOptions(max_tokens=16000, max_lines=0, nonempty=False),
+                spec_mod.CmdOptions(max_tokens=320, max_lines=12, nonempty=True),
+                spec_mod.CmdOptions(max_tokens=0, max_lines=40, nonempty=False),
+                spec_mod.CmdOptions(max_tokens=90, max_lines=0, nonempty=True),
+            ],
+        )
+
+        invalid_cases = (
+            ("cmd() echo hi", "empty options"),
+            ("cmd(   ) echo hi", "empty options"),
+            ("cmd(max_tokens=10 echo hi", "missing closing ')'"),
+            ("cmd(max_tokens=10)", "missing shell command after ')'"),
+            ("cmd(max_tokens=10)echo hi", "expected whitespace after ')'"),
+            ("cmd(max_tokens) echo hi", "expected key=value"),
+            ("cmd(=10) echo hi", "expected key=value"),
+            ("cmd(max_tokens = 10) echo hi", "expected key=value"),
+            ("cmd(max_tokens=10,) echo hi", "empty option around ','"),
+            ("cmd(,max_tokens=10) echo hi", "empty option around ','"),
+            ("cmd(max_tokens=10,,max_lines=5) echo hi", "empty option around ','"),
+            ("cmd(timeout=5) echo hi", "unknown cmd(...) option 'timeout'"),
+            ("cmd(max_tokens=-1) echo hi", "invalid max_tokens value '-1'"),
+            ("cmd(max_tokens=abc) echo hi", "invalid max_tokens value 'abc'"),
+            ("cmd(max_tokens=1.5) echo hi", "invalid max_tokens value '1.5'"),
+            ("cmd(max_tokens=) echo hi", "invalid max_tokens value ''"),
+            ("cmd(max_lines=-3) echo hi", "invalid max_lines value '-3'"),
+            ("cmd(max_lines=xyz) echo hi", "invalid max_lines value 'xyz'"),
+            ("cmd(nonempty=2) echo hi", "invalid nonempty value '2'"),
+            ("cmd(nonempty=true) echo hi", "invalid nonempty value 'true'"),
+            ("cmd(nonempty=-1) echo hi", "invalid nonempty value '-1'"),
+            ("cmd(max_tokens={{unset_tok}}) echo hi", "invalid max_tokens value ''"),
+        )
+        for bad_spec, expected_diag in invalid_cases:
+            with self.subTest(bad_spec=bad_spec):
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf), self.assertRaises(SystemExit) as cm:
+                    spec_mod.parse_spec(bad_spec + "\n", work_dir=self.tmp)
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn(expected_diag, err_buf.getvalue())
+
+        with self.subTest(case="closing paren in interpolated variable cannot break out of cmd(...)"):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf), self.assertRaises(SystemExit) as cm:
+                spec_mod.parse_spec(
+                    "cmd(max_tokens={{injected}}) git status -sb\n",
+                    work_dir=self.tmp,
+                    cli_vars={"injected": "10) && echo pwned"},
+                )
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("invalid max_tokens value '10)'", err_buf.getvalue())
 
 
 if __name__ == "__main__":
