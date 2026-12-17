@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-import json
-import os
-import re
 import shlex
-import sys
 import urllib.parse
 from pathlib import Path
 
-from src.header import PRODUCER_NAME, VAR_NAME_PATTERN
-from src.core import prog_name
+from src.header import PRODUCER_NAME
+from src.core import (
+    RULE_VAR_RE,
+    VAR_NAME_RE,
+    _render_rule_vars,
+    builtin_vars,
+    prog_name,
+    wrap_bundle_fragment,
+)
 from src.packages import (
     _embedded_producer_rules,
     _fetch_url_file,
@@ -29,73 +32,6 @@ from src.packages import (
     _split_pkg_ref,
     _target_exists_in_pkg,
 )
-
-
-VAR_NAME_RE = re.compile(VAR_NAME_PATTERN)
-
-
-RULE_VAR_RE = re.compile(rf"\{{{{({VAR_NAME_PATTERN})(?::([^{{}}]*))?\}}}}")
-
-
-def _render_rule_vars(text: str, vars_map: dict[str, str]) -> str:
-    return RULE_VAR_RE.sub(lambda m: vars_map.get(m.group(1), m.group(2) or ""), text)
-
-
-def _detect_os_name() -> str:
-    if sys.platform == "darwin":
-        return "macos"
-    return "linux"
-
-
-def _detect_vcs_name(work_dir: Path | None = None) -> str:
-    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
-    cur = wdir
-    while True:
-        if (cur / ".git").exists():
-            return "git"
-        if (cur / "CVS").is_dir():
-            return "cvs"
-        if cur.parent == cur:
-            break
-        cur = cur.parent
-    return ""
-
-
-def builtin_vars(
-    work_dir: Path | None = None,
-    piped: bool = False,
-    spec_dir: Path | None = None,
-) -> dict[str, str]:
-    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
-    sdir = (spec_dir if spec_dir is not None else wdir).resolve()
-    return {
-        ".os": _detect_os_name(),
-        ".vcs": _detect_vcs_name(wdir),
-        ".piped": "1" if piped else "",
-        ".workdir": str(wdir),
-        ".dir": str(sdir),
-    }
-
-
-def env_vars(prog: str | None = None) -> dict[str, str]:
-    raw = os.environ.get("CONTEXT_BUNDLE_VARS", "").strip()
-    if not raw:
-        return {}
-    p = prog or prog_name()
-    try:
-        tokens = shlex.split(raw)
-    except ValueError as exc:
-        raise SystemExit(f"{p}: invalid CONTEXT_BUNDLE_VARS={raw!r}: {exc}")
-    out: dict[str, str] = {}
-    for tok in tokens:
-        if "=" not in tok:
-            raise SystemExit(f"{p}: invalid entry {tok!r} in CONTEXT_BUNDLE_VARS (expected key=val)")
-        k, v = tok.split("=", 1)
-        k_clean = k.strip()
-        if not VAR_NAME_RE.fullmatch(k_clean):
-            raise SystemExit(f"{p}: invalid variable name {k_clean!r} in CONTEXT_BUNDLE_VARS")
-        out[k_clean] = v.strip()
-    return out
 
 
 def _split_cond_values(expected: str, tok: str, cond_expr: str, prog: str) -> tuple[str, ...]:
@@ -614,6 +550,50 @@ def _is_nested_repo_shorthand(
     return True
 
 
+def _qualify_nested_target(
+    target: str,
+    work_dir: Path | None,
+    bundle_dir: Path | None,
+    default_pkg: str | None,
+    pkg_dir: Path | None,
+    prog: str,
+    kind: str = "bundle",
+) -> str:
+    if (
+        default_pkg is not None
+        and _is_url_spec(default_pkg)
+        and not _is_url_spec(target)
+        and ":" not in target
+        and not target.strip().startswith(("/", "~/"))
+    ):
+        return _resolve_relative_url_target(target, default_pkg, kind=kind)
+    if _is_local_path_spec(target) and not Path(target).expanduser().is_absolute():
+        if default_pkg is not None and pkg_dir is not None and bundle_dir is not None:
+            resolved = (bundle_dir / target).resolve()
+            try:
+                rel = resolved.relative_to(pkg_dir.resolve())
+            except ValueError:
+                raise SystemExit(f"{prog}: package path escapes package root: {target}")
+            return f"{default_pkg}:{rel.as_posix()}"
+        if bundle_dir is not None and work_dir is not None and bundle_dir.resolve() != work_dir.resolve():
+            return (bundle_dir / target).resolve().as_posix()
+    elif (
+        ":" not in target
+        and not target.startswith(("http://", "https://", "file://"))
+        and default_pkg is not None
+    ):
+        if _is_nested_repo_shorthand(
+            target,
+            default_pkg,
+            pkg_dir=pkg_dir,
+            work_dir=work_dir,
+            kind=kind,
+        ):
+            return target
+        return f"{default_pkg}:{target}"
+    return target
+
+
 def _parse_target_spec(
     spec: str,
     default_pkg: str | None = None,
@@ -979,25 +959,6 @@ def collect_directive_items(
     vars_s = f" ({', '.join(f'{k}={v}' for k, v in active_vars.items())})" if active_vars else ""
     prov = f"# [{' -> '.join(trace_chain)}]{vars_s}"
     return [(canonical_uid, prov, rendered, list(base_chain))]
-
-
-def format_bundle_part_marker(nonce: str, meta: dict[str, object]) -> str:
-    payload = json.dumps(meta, ensure_ascii=False).replace("-->", "--\\u003e")
-    return f"<!-- bundle:{nonce}:part {payload} -->"
-
-
-def format_bundle_end_marker(nonce: str) -> str:
-    return f"<!-- bundle:{nonce}:end -->"
-
-
-def wrap_bundle_fragment(nonce: str | None, meta: dict[str, object], content: str) -> str:
-    if not nonce:
-        return content
-    part_line = format_bundle_part_marker(nonce, meta)
-    end_line = format_bundle_end_marker(nonce)
-    if content:
-        return f"{part_line}\n{content}\n{end_line}"
-    return f"{part_line}\n{end_line}"
 
 
 def format_collected_rules(

@@ -3,21 +3,30 @@ from __future__ import annotations
 import ast
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-from src.header import DEFAULT_UPDATE_URL, REPO_MARKER, VERSION
-from src.core import cache_dir_path, prog_name, usage_text
+from src.header import DEFAULT_UPDATE_URL, REPO_MARKER, SPEC_FILE_NAME, VERSION
+from src.core import builtin_vars, cache_dir_path, env_vars, prog_name, usage_text
 from src.tree import cmd_tree
-from src.packages import cmd_list_rules, cmd_update_cache
+from src.packages import (
+    _embedded_producer_rules,
+    _get_package_catalog,
+    _is_embedded_producer_pkg,
+    _is_local_path_spec,
+    _is_repo_shorthand_spec,
+    _load_package_from_dir,
+    cmd_update_cache,
+)
 from src.rules_engine import (
     _parse_rule_directive_tokens,
     collect_directive_items,
-    env_vars,
     format_collected_rules,
+    strip_if_blocks_and_lines,
 )
 from src.trust import cmd_trust
 from src.bundle import cmd_bundle, cmd_init
@@ -234,6 +243,119 @@ def _run_rule_command(args: list[str], prog: str) -> int:
     out = format_collected_rules(items, verbose=verbose)
     if out:
         sys.stdout.write(out + "\n")
+    return 0
+
+
+def _write_catalog_section(
+    pkg_label: str,
+    target_prefix: str,
+    rules_dict: dict[str, tuple[str, str]],
+    bundles_dict: dict[str, tuple[str, str]],
+    include_empty_rules_header: bool = True,
+) -> None:
+    if bundles_dict:
+        sys.stdout.write(f"\nBundles in '{pkg_label}' (use as 'bundle {target_prefix}<bundle>'):\n")
+        for k, (desc, body) in bundles_dict.items():
+            target_tag = f"{target_prefix}{k}"
+            sys.stdout.write(f"  {target_tag:<38}  {desc}\n")
+            for cond_expr, line in strip_if_blocks_and_lines(body):
+                if not cond_expr:
+                    cond_s = ""
+                elif cond_expr == "else" or cond_expr.startswith("elif "):
+                    cond_s = f"{cond_expr} "
+                else:
+                    cond_s = f"if {cond_expr} "
+                sys.stdout.write(f"  {'':<38}    {cond_s}{line}\n")
+    if rules_dict or include_empty_rules_header:
+        sys.stdout.write(f"\nAtomic rules in '{pkg_label}' (use as 'rule {target_prefix}<rule>'):\n")
+        for k, (desc, _) in rules_dict.items():
+            target_tag = f"{target_prefix}{k}"
+            sys.stdout.write(f"  {target_tag:<38}  {desc}\n")
+
+
+def _referenced_packages_in_spec(spec_file: Path) -> list[str]:
+    if not spec_file.is_file():
+        return []
+    try:
+        raw_text = spec_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    pkgs: list[str] = []
+    for raw_line in raw_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not (stripped.startswith("bundle ") or stripped.startswith("rule ")):
+            continue
+        try:
+            parts = shlex.split(stripped)
+        except ValueError:
+            continue
+        if len(parts) < 2:
+            continue
+        kind = parts[0]
+        if kind == "rule":
+            try:
+                tokens, _ = _parse_rule_directive_tokens(parts[1:], prog_name(), work_dir=spec_file.parent)
+            except SystemExit:
+                tokens = [t for t in parts[1:] if "=" not in t]
+        else:
+            tokens = [t for t in parts[1:] if "=" not in t][:1]
+        for tok in tokens:
+            if "{" in tok or tok.startswith(("http://", "https://", "file://")):
+                continue
+            if ":" in tok:
+                pkg = tok.split(":", 1)[0].strip()
+            elif _is_repo_shorthand_spec(tok) or _is_local_path_spec(tok):
+                pkg = tok.strip()
+            else:
+                continue
+            if pkg and pkg not in pkgs:
+                if _is_local_path_spec(pkg) and not ((spec_file.parent / pkg).resolve() / "agents").is_dir():
+                    continue
+                pkgs.append(pkg)
+    return pkgs
+
+
+def cmd_list_rules(pkg_id: str | None = None, work_dir: Path | None = None) -> int:
+    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
+    bvars = builtin_vars(wdir)
+    sys.stdout.write("Built-in variables (usable in 'if' conditions and rule templates):\n")
+    sys.stdout.write(f"  {'.os':<38}  Active operating system (linux, macos; current: {bvars['.os']!r})\n")
+    sys.stdout.write(f"  {'.vcs':<38}  Detected repository VCS (git, cvs, or ''; current: {bvars['.vcs']!r})\n")
+    sys.stdout.write(f"  {'.piped':<38}  Set to '1' when stdin prompt text is present, else '' (current: {bvars['.piped']!r})\n")
+    sys.stdout.write(f"  {'.workdir':<38}  Canonical resolved target Workdir (current: {bvars['.workdir']!r})\n")
+    sys.stdout.write(f"  {'.dir':<38}  Canonical resolved root {SPEC_FILE_NAME} directory (current: {bvars['.dir']!r})\n")
+    if pkg_id is not None:
+        rules_dict, bundles_dict = _get_package_catalog(pkg_id, work_dir=wdir)
+        _write_catalog_section(pkg_id, f"{pkg_id}:", rules_dict, bundles_dict, include_empty_rules_header=True)
+        return 0
+
+    printed_any = False
+    local_rules, local_bundles = _load_package_from_dir(wdir)
+    if _is_embedded_producer_pkg(".", work_dir=wdir):
+        for ek, ev in _embedded_producer_rules().items():
+            local_rules.setdefault(ek, ev)
+        local_rules = dict(sorted(local_rules.items()))
+    if local_rules or local_bundles:
+        _write_catalog_section("agents/", "", local_rules, local_bundles, include_empty_rules_header=False)
+        printed_any = True
+
+    for ref_pkg in _referenced_packages_in_spec(wdir / SPEC_FILE_NAME):
+        try:
+            r_dict, b_dict = _get_package_catalog(ref_pkg, work_dir=wdir)
+        except SystemExit:
+            continue
+        if r_dict or b_dict:
+            _write_catalog_section(ref_pkg, f"{ref_pkg}:", r_dict, b_dict, include_empty_rules_header=False)
+            printed_any = True
+
+    if not printed_any:
+        prog = prog_name()
+        sys.stdout.write(
+            f"\nNo local agents/ catalog or {SPEC_FILE_NAME} packages found in {wdir} "
+            f"(run '{prog} --list <owner>/<repo>' to inspect a package).\n"
+        )
     return 0
 
 

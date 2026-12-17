@@ -5,14 +5,10 @@ import re
 import secrets
 import shlex
 import stat
-import subprocess
 import sys
-import tempfile
-import time
 from pathlib import Path
 
 from src.header import (
-    AGENTS_MD_NAME,
     EMBEDDED_RULE_ID,
     EMBEDDED_RULE_NAME,
     PRODUCER_NAME,
@@ -22,19 +18,30 @@ from src.header import (
     SPEC_FILE_NAME,
     VAR_NAME_PATTERN,
 )
-from src.core import embedded_rule_text, prog_name
-from src.tree import _tree_from_args, approx_tokens
-from src.packages import _parse_md_text, set_package_overlay
-from src.rules_engine import (
-    _parse_directive_tokens,
+from src.core import (
     _render_rule_vars,
     builtin_vars,
-    collect_directive_items,
+    embedded_rule_text,
     env_vars,
-    format_collected_rules,
+    prog_name,
     wrap_bundle_fragment,
 )
-from src.agents_md import CompiledBlock, file_sha256, materialize_packages, parse_compiled_block
+from src.tree import approx_tokens
+from src.packages import _parse_md_text
+from src.rules_engine import (
+    _parse_directive_tokens,
+    collect_directive_items,
+    format_collected_rules,
+)
+from src.agents_md import (
+    CompiledBlock,
+    _close_compiled_overlay,
+    _compiled_block_of,
+    _default_spec_file,
+    _open_compiled_overlay,
+    _resolve_spec_path,
+    file_sha256,
+)
 from src.includes import (
     IncludeSpan,
     _expand_include,
@@ -52,7 +59,7 @@ from src.upstream import (
     parse_stdin_pipe,
     strip_section_header,
 )
-from src.trust import trust_spec_file
+from src.trust import _run_spec_command, trust_spec_file
 from src.bundle_spec import CmdOptions, _normalize_header_name, _sanitize_header_value, parse_spec
 
 
@@ -99,158 +106,6 @@ def cmd_init(force: bool = False, target_dir: Path | None = None) -> int:
 def env_plain() -> bool:
     raw = os.environ.get("CONTEXT_BUNDLE_PLAIN", "").strip().lower()
     return raw in ("1", "true", "yes", "on")
-
-
-def find_spec_file(start_dir: Path | None = None) -> Path | None:
-    cur = (start_dir if start_dir is not None else Path.cwd()).resolve()
-    candidate = cur / SPEC_FILE_NAME
-    return candidate if candidate.is_file() else None
-
-
-def _has_unsafe_shell_syntax(cmd_str: str) -> bool:
-    in_single = False
-    in_double = False
-    escaped = False
-    for ch in cmd_str:
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and not in_single:
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-            continue
-        if ch == '"' and not in_single:
-            in_double = not in_double
-            continue
-        if not in_single and ch in ("$", "`"):
-            return True
-        if not in_single and not in_double and ch in ("|", "&", ";", "<", ">", "(", ")", "{", "}", "\n", "\r"):
-            return True
-    return in_single or in_double or escaped
-
-
-def _open_progress_tty(tty_path: str | Path = "/dev/tty"):
-    """Open the controlling terminal for live cmd progress, or fallback to interactive stderr."""
-    stderr_tty = False
-    try:
-        stderr_tty = bool(sys.stderr and sys.stderr.isatty())
-    except Exception:
-        stderr_tty = False
-    if not stderr_tty and str(tty_path) == "/dev/tty":
-        return None, False
-    if stderr_tty and str(tty_path) == "/dev/tty":
-        try:
-            sys.stderr.fileno()
-        except (AttributeError, OSError, ValueError):
-            return sys.stderr, False
-    try:
-        stream = open(tty_path, "w", encoding="utf-8", errors="replace")
-        if str(tty_path) == "/dev/tty":
-            try:
-                if not stream.isatty():
-                    stream.close()
-                    return (sys.stderr, False) if stderr_tty else (None, False)
-            except Exception:
-                stream.close()
-                return (sys.stderr, False) if stderr_tty else (None, False)
-        return stream, True
-    except OSError:
-        if stderr_tty:
-            return sys.stderr, False
-        return None, False
-
-
-def _format_cmd_progress(cmd_str: str, max_len: int = 72) -> str:
-    single = " ".join(cmd_str.strip().split())
-    if len(single) > max_len:
-        single = single[: max_len - 3] + "..."
-    return f"{prog_name()}: $ {single}"
-
-
-def _write_tty_progress(stream, text: str) -> None:
-    if stream is None:
-        return
-    no_color = bool(os.environ.get("NO_COLOR", "").strip()) or os.environ.get("TERM", "") == "dumb"
-    try:
-        if no_color:
-            stream.write(f"{text}\n")
-        else:
-            stream.write(f"\033[2m{text}\033[0m\n")
-        stream.flush()
-    except OSError:
-        pass
-
-
-def _run_spec_command(
-    cmd_str: str,
-    cwd: Path,
-    *,
-    show_progress: bool = False,
-    tty_path: str | Path = "/dev/tty",
-) -> tuple[int, str, int]:
-    t0 = time.monotonic()
-    prog = prog_name()
-    self_dir = str(Path(__file__).resolve().parent)
-    progress_stream = None
-    close_stream = False
-    if show_progress:
-        progress_stream, close_stream = _open_progress_tty(tty_path)
-        if progress_stream is not None:
-            _write_tty_progress(progress_stream, _format_cmd_progress(cmd_str))
-    try:
-        if not _has_unsafe_shell_syntax(cmd_str) and re.match(rf"^(?:{re.escape(prog)}|context)\s+--tree(?:\s+.*)?$", cmd_str):
-            try:
-                parts = shlex.split(cmd_str)[2:]
-                out = _tree_from_args(parts, default_dir=cwd).rstrip()
-                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-                return 0, out, elapsed_ms
-            except SystemExit as exc:
-                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-                return 1, str(exc), elapsed_ms
-
-        shell_bin = os.environ.get("CONTEXT_BUNDLE_SHELL", "").strip() or "bash"
-        env = {**os.environ, "PYTHONUTF8": "1"}
-        env["PATH"] = f"{self_dir}{os.pathsep}{Path.home() / '.local/bin'}{os.pathsep}{env.get('PATH', '')}"
-        stderr_fd: int | None = None
-        if progress_stream is not None:
-            try:
-                fd = progress_stream.fileno()
-                if isinstance(fd, int) and fd >= 0:
-                    stderr_fd = fd
-            except (AttributeError, OSError, ValueError):
-                stderr_fd = None
-        try:
-            r = subprocess.run(
-                [shell_bin, "-c", cmd_str],
-                cwd=str(cwd),
-                stdout=subprocess.PIPE,
-                stderr=stderr_fd if stderr_fd is not None else subprocess.PIPE,
-                env=env,
-                check=False,
-            )
-            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-            out_text = (r.stdout or b"").decode("utf-8", errors="replace").rstrip()
-            err_raw = (r.stderr or b"").decode("utf-8", errors="replace")
-            if progress_stream is not None and stderr_fd is None and err_raw:
-                try:
-                    progress_stream.write(err_raw)
-                    progress_stream.flush()
-                except OSError:
-                    pass
-            if r.returncode != 0 and not out_text and err_raw.rstrip():
-                out_text = err_raw.rstrip()
-            return r.returncode, out_text, elapsed_ms
-        except OSError as exc:
-            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-            return 1, f"[error running {cmd_str!r}: {exc}]", elapsed_ms
-    finally:
-        if progress_stream is not None and close_stream:
-            try:
-                progress_stream.close()
-            except OSError:
-                pass
 
 
 def _run_cmd(
@@ -321,30 +176,6 @@ def _truncate_cmd_output(
     return kept_text + trailer, True, warn_msg
 
 
-def _compiled_block_of(path: Path) -> CompiledBlock | None:
-    return parse_compiled_block(path.read_text(encoding="utf-8", errors="replace"), label=path.name)
-
-
-def _resolve_spec_path(wdir: Path, spec_path: Path, prog: str) -> Path:
-    cand = spec_path.expanduser()
-    cand = cand if cand.is_absolute() else wdir / cand
-    if not cand.is_file():
-        sys.stderr.write(f"{prog}: bundle source not found: {spec_path}\n")
-        raise SystemExit(2)
-    return cand.resolve()
-
-
-def _default_spec_file(wdir: Path) -> tuple[Path, CompiledBlock | None] | None:
-    """Compiled AGENTS.md block when present in wdir, else .context.bundle, else None."""
-    agents_md = wdir / AGENTS_MD_NAME
-    if agents_md.is_file():
-        block = _compiled_block_of(agents_md)
-        if block is not None:
-            return agents_md.resolve(), block
-    spec = find_spec_file(wdir)
-    return (spec, None) if spec is not None else None
-
-
 def _stale_compiled_notes(spec_file: Path, block: CompiledBlock, prog: str) -> list[str]:
     source = block.attrs.get("source", "")
     recorded = block.attrs.get("sha256", "")
@@ -380,26 +211,6 @@ def _select_spec_source(
         spec_file, block = found
     notes = _stale_compiled_notes(spec_file, block, prog) if block is not None else []
     return spec_file, block, notes
-
-
-def _open_compiled_overlay(block: CompiledBlock | None) -> tempfile.TemporaryDirectory[str] | None:
-    """Materialize embedded packages and resolve remote packages strictly from them."""
-    if block is None:
-        return None
-    tmp = tempfile.TemporaryDirectory(prefix="context-compiled-")
-    try:
-        materialize_packages(block, Path(tmp.name))
-    except BaseException:
-        tmp.cleanup()
-        raise
-    set_package_overlay(Path(tmp.name))
-    return tmp
-
-
-def _close_compiled_overlay(tmp: tempfile.TemporaryDirectory[str] | None) -> None:
-    set_package_overlay(None)
-    if tmp is not None:
-        tmp.cleanup()
 
 
 def build_bundle(

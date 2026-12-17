@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Rules engine variables, condition AST, target resolution, and invariance tests for context-bundle."""
+import importlib
 import os
 import shutil
 import sys
@@ -975,6 +976,22 @@ class TestRulesEngine(AgentsBundleTestCase):
         r_typo = self._run([str(SCRIPT), "role=reivew"], cwd=str(self.tmp))
         self.assertNotEqual(r_typo.returncode, 0)
         self.assertIn("unknown rule 'role/reivew' in package 'vitalio/agents-rules'", r_typo.stderr)
+
+    def test_standalone_rules_engine_qualify_nested_target(self):
+        re_mod = importlib.import_module("src.rules_engine")
+        self.assertEqual(
+            re_mod._qualify_nested_target("sub/r", self.tmp, None, "https://example.com/a/", None, "context", kind="rule"),
+            "https://example.com/a/sub/r.md",
+        )
+        pkg_root = self.tmp / "qpkg"
+        sub_dir = pkg_root / "agents" / "sub"
+        sub_dir.mkdir(parents=True)
+        self.assertEqual(
+            re_mod._qualify_nested_target("./child.bundle", self.tmp, sub_dir, "acme/pkg", pkg_root, "context"),
+            "acme/pkg:agents/sub/child.bundle",
+        )
+        with self.assertRaises(SystemExit):
+            re_mod._qualify_nested_target("../../../outside.bundle", self.tmp, sub_dir, "acme/pkg", pkg_root, "context")
 
 
 if __name__ == "__main__":

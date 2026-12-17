@@ -13,66 +13,6 @@ from tests.helpers import AgentsBundleTestCase, SCRIPT
 
 
 class TestBundleSpec(AgentsBundleTestCase):
-    def test_context_bundle_vars_env_and_cli_override(self):
-        (self.tmp / ".context.bundle").write_text(
-            "bundle vitalio/agents-rules:core lang=English\n"
-            "export lang mode\n"
-            "if mode=custom\n"
-            "    prompt Custom mode active ({{chat_lang:default}})\n",
-            encoding="utf-8",
-        )
-        env = {**os.environ, "CONTEXT_BUNDLE_VARS": "lang=Spanish mode=custom chat_lang=French"}
-        r_env = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, env=env, check=False)
-        self._assert_ok(r_env)
-        self.assertIn("Bundle-Command: context\n", r_env.stdout)
-        self.assertIn("Bundle-Name: vitalio/context-bundle\n", r_env.stdout)
-        self.assertIn("Lang: Spanish\nMode: custom\n", r_env.stdout)
-        self.assertNotIn("Chat-Lang:", r_env.stdout)
-        self.assertIn("in Spanish", r_env.stdout)
-        self.assertIn("Custom mode active (French)", r_env.stdout)
-
-        # CLI key=val overrides CONTEXT_BUNDLE_VARS
-        r_cli = self._run(
-            [str(SCRIPT), "lang=German", "chat_lang=Italian"],
-            cwd=str(self.tmp),
-            capture_output=True,
-            text=True,
-            env=env,
-            check=False,
-        )
-        self._assert_ok(r_cli)
-        self.assertIn("in German", r_cli.stdout)
-        self.assertIn("Custom mode active (Italian)", r_cli.stdout)
-
-        # Subcommand rule also respects CONTEXT_BUNDLE_VARS and CLI override
-        r_sub = self._run(
-            [str(SCRIPT), "--rule", "vitalio/agents-rules:core/lang"],
-            cwd=str(self.tmp),
-            capture_output=True,
-            text=True,
-            env=env,
-            check=False,
-        )
-        self._assert_ok(r_sub)
-        self.assertIn("in Spanish", r_sub.stdout)
-
-        r_sub_cli = self._run(
-            [str(SCRIPT), "--rule", "vitalio/agents-rules:core/lang", "lang=Japanese"],
-            cwd=str(self.tmp),
-            capture_output=True,
-            text=True,
-            env=env,
-            check=False,
-        )
-        self._assert_ok(r_sub_cli)
-        self.assertIn("in Japanese", r_sub_cli.stdout)
-
-        # Invalid CONTEXT_BUNDLE_VARS token fails explicitly
-        bad_env = {**os.environ, "CONTEXT_BUNDLE_VARS": "not_a_pair"}
-        r_bad = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, env=bad_env, check=False)
-        self.assertNotEqual(r_bad.returncode, 0, msg=f"stdout:\n{r_bad.stdout}\nstderr:\n{r_bad.stderr}")
-        self.assertIn("CONTEXT_BUNDLE_VARS", r_bad.stderr)
-
     def test_dynamic_let_file_and_stdin_pipe(self):
         (self.tmp / "src").mkdir()
         (self.tmp / "src/target.py").write_text("VALUE = 42\n", encoding="utf-8")
@@ -274,55 +214,6 @@ class TestBundleSpec(AgentsBundleTestCase):
         )
         self.assertNotEqual(r_bad_spec.returncode, 0, msg=f"stdout:\n{r_bad_spec.stdout}\nstderr:\n{r_bad_spec.stderr}")
         self.assertIn(".context.bundle", r_bad_spec.stderr)
-
-    def test_include_glob_and_line_range_slices(self):
-        mod = self._load_bundle_module()
-        src = self.tmp / "src"
-        (src / "sub").mkdir(parents=True)
-        (src / "__pycache__").mkdir()
-        (src / "a.py").write_text("a1\na2\n", encoding="utf-8")
-        (src / "b.py").write_text("b1\n", encoding="utf-8")
-        (src / "sub" / "c.py").write_text("c1\n", encoding="utf-8")
-        (src / "__pycache__" / "x.py").write_text("x1\n", encoding="utf-8")
-        (self.tmp / "big.txt").write_text("".join(f"line{i}\n" for i in range(1, 11)), encoding="utf-8")
-        extras = ["big.txt:9-20", "nomatch/*.py", "big.txt:0-2", "big.txt:4-2", "odd:1-2.txt"]
-        (self.tmp / "odd:1-2.txt").write_text("whole\n", encoding="utf-8")
-        (self.tmp / ".context.bundle").write_text(
-            "file src/*.py\n"
-            "file big.txt:2-3\n"
-            "file big.txt:5\n"
-            "file big.txt:2-3\n"
-            "file src/**/*.py\n",
-            encoding="utf-8",
-        )
-        records: list[dict[str, object]] = []
-        body, warnings = mod.build_bundle(work_dir=self.tmp, extra_files=extras, records=records)
-
-        names = [r["name"] for r in records if r["kind"] == "file"]
-        expected = [
-            "src/a.py",
-            "src/b.py",
-            "big.txt:2-3",
-            "big.txt:5-5",
-            "src/sub/c.py",
-            "big.txt:9-20",
-            "odd:1-2.txt",
-        ]
-        self.assertEqual(names, expected)
-        self.assertEqual(
-            next(r for r in records if r.get("name") == "big.txt:2-3"),
-            {"kind": "file", "name": "big.txt:2-3", "chain": [".context.bundle"]},
-        )
-        for missing in ("nomatch/*.py", "big.txt:0-2", "big.txt:4-2"):
-            self.assertIn(f"missing file: {missing}", warnings)
-
-        _, frags = self._extract_fragments(body)
-        by_name = {m["name"]: b for m, b in frags if m["kind"] == "file"}
-        self.assertEqual(by_name["src/a.py"], "===== $ cat src/a.py =====\na1\na2")
-        self.assertEqual(by_name["big.txt:2-3"], "===== $ sed -n '2,3p' big.txt =====\nline2\nline3")
-        self.assertEqual(by_name["big.txt:5-5"], "===== $ sed -n '5,5p' big.txt =====\nline5")
-        self.assertEqual(by_name["big.txt:9-20"], "===== $ sed -n '9,20p' big.txt =====\nline9\nline10")
-        self.assertEqual(by_name["odd:1-2.txt"], "===== $ cat odd:1-2.txt =====\nwhole")
 
     def test_python_indented_if_elif_else_and_declaration_order_assembly(self):
         (self.tmp / "first.txt").write_text("FIRST_FILE\n", encoding="utf-8")
@@ -940,6 +831,7 @@ class TestBundleSpec(AgentsBundleTestCase):
 
     def test_standalone_bundle_spec_module_two_pass_eval(self):
         spec_mod = importlib.import_module("src.bundle_spec")
+        self.assertFalse(hasattr(spec_mod, "_bundle_spec_run_cmd"))
         trust_mod = importlib.import_module("src.trust")
         spec = self.tmp / ".context.bundle"
         spec.write_text("let tag=$(printf standalone_ok)\nexport tag\nprompt val={{tag}}\n", encoding="utf-8")
@@ -952,7 +844,6 @@ class TestBundleSpec(AgentsBundleTestCase):
             runtime_state=rt_state,
         )
         self.assertEqual([e[1] for e in entries if e[0] == "prompt"], ["val=standalone_ok"])
-
 
     def test_cmd_directive_option_parsing_interpolation_and_validation(self):
         spec_mod = importlib.import_module("src.bundle_spec")

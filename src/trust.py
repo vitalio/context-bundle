@@ -3,29 +3,34 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from src.header import AGENTS_MD_NAME, SPEC_FILE_NAME
 from src.core import prog_name, trust_file_path
+from src.tree import _tree_from_args
 from src.packages import (
     _find_bundle_file_in_pkg,
     _is_external_bundle_source,
     _is_local_path_spec,
     _resolve_package_rel_file,
 )
-from src.rules_engine import _resolve_bundle_context
-from src.agents_md import compiled_block_digest, parse_compiled_block
+from src.rules_engine import _qualify_nested_target, _resolve_bundle_context
+from src.agents_md import (
+    _close_compiled_overlay,
+    _compiled_block_of,
+    _default_spec_file,
+    _open_compiled_overlay,
+    _resolve_spec_path,
+    compiled_block_digest,
+    parse_compiled_block,
+)
 from src.includes import _is_within_root
-
-
-def _trust_sibling_fn(mod_name: str, attr: str):
-    fn = globals().get(attr)
-    if fn is not None:
-        return fn
-    return getattr(__import__(f"{__package__}.{mod_name}", fromlist=[attr]), attr)
 
 
 def _extract_subshell_command(expr: str) -> str | None:
@@ -185,7 +190,7 @@ def _collect_spec_trust_tree(
                 continue
             cur_bdir = bundle_dir if bundle_dir is not None else root_dir
             try:
-                lookup_target = _trust_sibling_fn("bundle_spec", "_qualify_nested_target")(
+                lookup_target = _qualify_nested_target(
                     target, root_dir, cur_bdir, default_pkg, pkg_dir, p, kind="bundle"
                 )
                 canonical_bundle, inc_text, child_pkg, child_pkg_dir, child_bdir = _resolve_bundle_context(
@@ -487,9 +492,9 @@ def cmd_trust(argv: list[str] | None = None) -> int:
         return 0
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
     found = (
-        (_trust_sibling_fn("bundle", "_resolve_spec_path")(wdir, spec_path, prog), None)
+        (_resolve_spec_path(wdir, spec_path, prog), None)
         if spec_path is not None
-        else _trust_sibling_fn("bundle", "_default_spec_file")(wdir)
+        else _default_spec_file(wdir)
     )
     spec_file = found[0] if found is not None else None
     if revoke:
@@ -512,12 +517,156 @@ def cmd_trust(argv: list[str] | None = None) -> int:
     if spec_file is None:
         sys.stderr.write(f"{prog}: {SPEC_FILE_NAME} not found in {wdir}\n")
         return 2
-    overlay = _trust_sibling_fn("bundle", "_open_compiled_overlay")(
-        _trust_sibling_fn("bundle", "_compiled_block_of")(spec_file)
-    )
+    overlay = _open_compiled_overlay(_compiled_block_of(spec_file))
     try:
         resolved, digest = trust_spec_file(spec_file)
     finally:
-        _trust_sibling_fn("bundle", "_close_compiled_overlay")(overlay)
+        _close_compiled_overlay(overlay)
     sys.stdout.write(f"{prog}: trusted {resolved} (sha256:{digest})\n")
     return 0
+
+
+def _has_unsafe_shell_syntax(cmd_str: str) -> bool:
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in cmd_str:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if not in_single and ch in ("$", "`"):
+            return True
+        if not in_single and not in_double and ch in ("|", "&", ";", "<", ">", "(", ")", "{", "}", "\n", "\r"):
+            return True
+    return in_single or in_double or escaped
+
+
+def _open_progress_tty(tty_path: str | Path = "/dev/tty"):
+    """Open the controlling terminal for live cmd progress, or fallback to interactive stderr."""
+    stderr_tty = False
+    try:
+        stderr_tty = bool(sys.stderr and sys.stderr.isatty())
+    except Exception:
+        stderr_tty = False
+    if not stderr_tty and str(tty_path) == "/dev/tty":
+        return None, False
+    if stderr_tty and str(tty_path) == "/dev/tty":
+        try:
+            sys.stderr.fileno()
+        except (AttributeError, OSError, ValueError):
+            return sys.stderr, False
+    try:
+        stream = open(tty_path, "w", encoding="utf-8", errors="replace")
+        if str(tty_path) == "/dev/tty":
+            try:
+                if not stream.isatty():
+                    stream.close()
+                    return (sys.stderr, False) if stderr_tty else (None, False)
+            except Exception:
+                stream.close()
+                return (sys.stderr, False) if stderr_tty else (None, False)
+        return stream, True
+    except OSError:
+        if stderr_tty:
+            return sys.stderr, False
+        return None, False
+
+
+def _format_cmd_progress(cmd_str: str, max_len: int = 72) -> str:
+    single = " ".join(cmd_str.strip().split())
+    if len(single) > max_len:
+        single = single[: max_len - 3] + "..."
+    return f"{prog_name()}: $ {single}"
+
+
+def _write_tty_progress(stream, text: str) -> None:
+    if stream is None:
+        return
+    no_color = bool(os.environ.get("NO_COLOR", "").strip()) or os.environ.get("TERM", "") == "dumb"
+    try:
+        if no_color:
+            stream.write(f"{text}\n")
+        else:
+            stream.write(f"\033[2m{text}\033[0m\n")
+        stream.flush()
+    except OSError:
+        pass
+
+
+def _run_spec_command(
+    cmd_str: str,
+    cwd: Path,
+    *,
+    show_progress: bool = False,
+    tty_path: str | Path = "/dev/tty",
+) -> tuple[int, str, int]:
+    t0 = time.monotonic()
+    prog = prog_name()
+    self_dir = str(Path(__file__).resolve().parent)
+    progress_stream = None
+    close_stream = False
+    if show_progress:
+        progress_stream, close_stream = _open_progress_tty(tty_path)
+        if progress_stream is not None:
+            _write_tty_progress(progress_stream, _format_cmd_progress(cmd_str))
+    try:
+        if not _has_unsafe_shell_syntax(cmd_str) and re.match(rf"^(?:{re.escape(prog)}|context)\s+--tree(?:\s+.*)?$", cmd_str):
+            try:
+                parts = shlex.split(cmd_str)[2:]
+                out = _tree_from_args(parts, default_dir=cwd).rstrip()
+                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+                return 0, out, elapsed_ms
+            except SystemExit as exc:
+                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+                return 1, str(exc), elapsed_ms
+
+        shell_bin = os.environ.get("CONTEXT_BUNDLE_SHELL", "").strip() or "bash"
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        env["PATH"] = f"{self_dir}{os.pathsep}{Path.home() / '.local/bin'}{os.pathsep}{env.get('PATH', '')}"
+        stderr_fd: int | None = None
+        if progress_stream is not None:
+            try:
+                fd = progress_stream.fileno()
+                if isinstance(fd, int) and fd >= 0:
+                    stderr_fd = fd
+            except (AttributeError, OSError, ValueError):
+                stderr_fd = None
+        try:
+            r = subprocess.run(
+                [shell_bin, "-c", cmd_str],
+                cwd=str(cwd),
+                stdout=subprocess.PIPE,
+                stderr=stderr_fd if stderr_fd is not None else subprocess.PIPE,
+                env=env,
+                check=False,
+            )
+            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+            out_text = (r.stdout or b"").decode("utf-8", errors="replace").rstrip()
+            err_raw = (r.stderr or b"").decode("utf-8", errors="replace")
+            if progress_stream is not None and stderr_fd is None and err_raw:
+                try:
+                    progress_stream.write(err_raw)
+                    progress_stream.flush()
+                except OSError:
+                    pass
+            if r.returncode != 0 and not out_text and err_raw.rstrip():
+                out_text = err_raw.rstrip()
+            return r.returncode, out_text, elapsed_ms
+        except OSError as exc:
+            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+            return 1, f"[error running {cmd_str!r}: {exc}]", elapsed_ms
+    finally:
+        if progress_stream is not None and close_stream:
+            try:
+                progress_stream.close()
+            except OSError:
+                pass

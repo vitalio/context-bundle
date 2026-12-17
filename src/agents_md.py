@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
+import tempfile
 from pathlib import Path
 
-from src.header import AGENTS_MD_NAME, COMPILED_FORMAT_VERSION
+from src.header import AGENTS_MD_NAME, COMPILED_FORMAT_VERSION, SPEC_FILE_NAME
 from src.core import prog_name
+from src.packages import set_package_overlay
 
 COMPILED_CLOSE = "<!-- /context:compiled -->"
 _OPEN_RE = re.compile(r"<!-- context:compiled v(\d+)((?: [A-Za-z0-9_.-]+=\S*)*) -->")
@@ -198,3 +201,53 @@ def materialize_packages(block: CompiledBlock, root: Path) -> None:
             raise _fail(f"invalid embedded file path {slug} {rel}") from None
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content + "\n", encoding="utf-8")
+
+
+def find_spec_file(start_dir: Path | None = None) -> Path | None:
+    cur = (start_dir if start_dir is not None else Path.cwd()).resolve()
+    candidate = cur / SPEC_FILE_NAME
+    return candidate if candidate.is_file() else None
+
+
+def _compiled_block_of(path: Path) -> CompiledBlock | None:
+    return parse_compiled_block(path.read_text(encoding="utf-8", errors="replace"), label=path.name)
+
+
+def _resolve_spec_path(wdir: Path, spec_path: Path, prog: str) -> Path:
+    cand = spec_path.expanduser()
+    cand = cand if cand.is_absolute() else wdir / cand
+    if not cand.is_file():
+        sys.stderr.write(f"{prog}: bundle source not found: {spec_path}\n")
+        raise SystemExit(2)
+    return cand.resolve()
+
+
+def _default_spec_file(wdir: Path) -> tuple[Path, CompiledBlock | None] | None:
+    """Compiled AGENTS.md block when present in wdir, else .context.bundle, else None."""
+    agents_md = wdir / AGENTS_MD_NAME
+    if agents_md.is_file():
+        block = _compiled_block_of(agents_md)
+        if block is not None:
+            return agents_md.resolve(), block
+    spec = find_spec_file(wdir)
+    return (spec, None) if spec is not None else None
+
+
+def _open_compiled_overlay(block: CompiledBlock | None) -> tempfile.TemporaryDirectory[str] | None:
+    """Materialize embedded packages and resolve remote packages strictly from them."""
+    if block is None:
+        return None
+    tmp = tempfile.TemporaryDirectory(prefix="context-compiled-")
+    try:
+        materialize_packages(block, Path(tmp.name))
+    except BaseException:
+        tmp.cleanup()
+        raise
+    set_package_overlay(Path(tmp.name))
+    return tmp
+
+
+def _close_compiled_overlay(tmp: tempfile.TemporaryDirectory[str] | None) -> None:
+    set_package_overlay(None)
+    if tmp is not None:
+        tmp.cleanup()

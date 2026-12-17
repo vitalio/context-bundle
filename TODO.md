@@ -1,4 +1,4 @@
-# 🎯 [NEXT] B9: Eliminate dynamic late-import bridges across MODULE_ORDER layers in src/
+# 🔎 [REVIEW] B9: Eliminate dynamic late-import bridges across MODULE_ORDER layers in src/ — *eliminated dynamic late-import bridges across MODULE_ORDER layers in src/ and aligned mirrored unit tests*
 
 - Bump: `PATCH`
 - Replace all runtime `globals().get(...)` / `__import__(...)` late-import bridges across `src/` with static earlier-sibling `from src.<module> import ...` imports enforced by `build.py` (`strip_module_imports()` and `MODULE_ORDER`), keeping every `src/*.py` module cohesive and within the ~1000-line budget:

@@ -352,6 +352,92 @@ def embedded_bundle_rule_text() -> str:
     return raw.replace("{{cmd:context}}", f"{{{{cmd:{prog_name()}}}}}")
 
 
+VAR_NAME_RE = re.compile(VAR_NAME_PATTERN)
+
+
+RULE_VAR_RE = re.compile(rf"\{{{{({VAR_NAME_PATTERN})(?::([^{{}}]*))?\}}}}")
+
+
+def _render_rule_vars(text: str, vars_map: dict[str, str]) -> str:
+    return RULE_VAR_RE.sub(lambda m: vars_map.get(m.group(1), m.group(2) or ""), text)
+
+
+def _detect_os_name() -> str:
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def _detect_vcs_name(work_dir: Path | None = None) -> str:
+    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
+    cur = wdir
+    while True:
+        if (cur / ".git").exists():
+            return "git"
+        if (cur / "CVS").is_dir():
+            return "cvs"
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return ""
+
+
+def builtin_vars(
+    work_dir: Path | None = None,
+    piped: bool = False,
+    spec_dir: Path | None = None,
+) -> dict[str, str]:
+    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
+    sdir = (spec_dir if spec_dir is not None else wdir).resolve()
+    return {
+        ".os": _detect_os_name(),
+        ".vcs": _detect_vcs_name(wdir),
+        ".piped": "1" if piped else "",
+        ".workdir": str(wdir),
+        ".dir": str(sdir),
+    }
+
+
+def env_vars(prog: str | None = None) -> dict[str, str]:
+    raw = os.environ.get("CONTEXT_BUNDLE_VARS", "").strip()
+    if not raw:
+        return {}
+    p = prog or prog_name()
+    try:
+        tokens = shlex.split(raw)
+    except ValueError as exc:
+        raise SystemExit(f"{p}: invalid CONTEXT_BUNDLE_VARS={raw!r}: {exc}")
+    out: dict[str, str] = {}
+    for tok in tokens:
+        if "=" not in tok:
+            raise SystemExit(f"{p}: invalid entry {tok!r} in CONTEXT_BUNDLE_VARS (expected key=val)")
+        k, v = tok.split("=", 1)
+        k_clean = k.strip()
+        if not VAR_NAME_RE.fullmatch(k_clean):
+            raise SystemExit(f"{p}: invalid variable name {k_clean!r} in CONTEXT_BUNDLE_VARS")
+        out[k_clean] = v.strip()
+    return out
+
+
+def format_bundle_part_marker(nonce: str, meta: dict[str, object]) -> str:
+    payload = json.dumps(meta, ensure_ascii=False).replace("-->", "--\\u003e")
+    return f"<!-- bundle:{nonce}:part {payload} -->"
+
+
+def format_bundle_end_marker(nonce: str) -> str:
+    return f"<!-- bundle:{nonce}:end -->"
+
+
+def wrap_bundle_fragment(nonce: str | None, meta: dict[str, object], content: str) -> str:
+    if not nonce:
+        return content
+    part_line = format_bundle_part_marker(nonce, meta)
+    end_line = format_bundle_end_marker(nonce)
+    if content:
+        return f"{part_line}\n{content}\n{end_line}"
+    return f"{part_line}\n{end_line}"
+
+
 def approx_tokens(text: str) -> int:
     return math.ceil(len(text) / 4)
 
@@ -900,13 +986,6 @@ def cmd_tree(argv: list[str]) -> int:
     return 0
 
 
-def _packages_rules_engine_fn(name: str):
-    fn = globals().get(name)
-    if fn is not None:
-        return fn
-    return getattr(__import__(f"{__package__}.rules_engine", fromlist=[name]), name)
-
-
 def _strip_yaml_frontmatter(lines: list[str]) -> tuple[dict[str, str], list[str]]:
     if not lines or lines[0].strip() != "---":
         return {}, lines
@@ -1441,119 +1520,6 @@ def _is_external_bundle_source(
     return False
 
 
-def _write_catalog_section(
-    pkg_label: str,
-    target_prefix: str,
-    rules_dict: dict[str, tuple[str, str]],
-    bundles_dict: dict[str, tuple[str, str]],
-    include_empty_rules_header: bool = True,
-) -> None:
-    if bundles_dict:
-        sys.stdout.write(f"\nBundles in '{pkg_label}' (use as 'bundle {target_prefix}<bundle>'):\n")
-        for k, (desc, body) in bundles_dict.items():
-            target_tag = f"{target_prefix}{k}"
-            sys.stdout.write(f"  {target_tag:<38}  {desc}\n")
-            for cond_expr, line in _packages_rules_engine_fn("strip_if_blocks_and_lines")(body):
-                if not cond_expr:
-                    cond_s = ""
-                elif cond_expr == "else" or cond_expr.startswith("elif "):
-                    cond_s = f"{cond_expr} "
-                else:
-                    cond_s = f"if {cond_expr} "
-                sys.stdout.write(f"  {'':<38}    {cond_s}{line}\n")
-    if rules_dict or include_empty_rules_header:
-        sys.stdout.write(f"\nAtomic rules in '{pkg_label}' (use as 'rule {target_prefix}<rule>'):\n")
-        for k, (desc, _) in rules_dict.items():
-            target_tag = f"{target_prefix}{k}"
-            sys.stdout.write(f"  {target_tag:<38}  {desc}\n")
-
-
-def _referenced_packages_in_spec(spec_file: Path) -> list[str]:
-    if not spec_file.is_file():
-        return []
-    try:
-        raw_text = spec_file.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    pkgs: list[str] = []
-    for raw_line in raw_text.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if not (stripped.startswith("bundle ") or stripped.startswith("rule ")):
-            continue
-        try:
-            parts = shlex.split(stripped)
-        except ValueError:
-            continue
-        if len(parts) < 2:
-            continue
-        kind = parts[0]
-        if kind == "rule":
-            try:
-                tokens, _ = _packages_rules_engine_fn("_parse_rule_directive_tokens")(parts[1:], prog_name(), work_dir=spec_file.parent)
-            except SystemExit:
-                tokens = [t for t in parts[1:] if "=" not in t]
-        else:
-            tokens = [t for t in parts[1:] if "=" not in t][:1]
-        for tok in tokens:
-            if "{" in tok or tok.startswith(("http://", "https://", "file://")):
-                continue
-            if ":" in tok:
-                pkg = tok.split(":", 1)[0].strip()
-            elif _is_repo_shorthand_spec(tok) or _is_local_path_spec(tok):
-                pkg = tok.strip()
-            else:
-                continue
-            if pkg and pkg not in pkgs:
-                if _is_local_path_spec(pkg) and not ((spec_file.parent / pkg).resolve() / "agents").is_dir():
-                    continue
-                pkgs.append(pkg)
-    return pkgs
-
-
-def cmd_list_rules(pkg_id: str | None = None, work_dir: Path | None = None) -> int:
-    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
-    bvars = _packages_rules_engine_fn("builtin_vars")(wdir)
-    sys.stdout.write("Built-in variables (usable in 'if' conditions and rule templates):\n")
-    sys.stdout.write(f"  {'.os':<38}  Active operating system (linux, macos; current: {bvars['.os']!r})\n")
-    sys.stdout.write(f"  {'.vcs':<38}  Detected repository VCS (git, cvs, or ''; current: {bvars['.vcs']!r})\n")
-    sys.stdout.write(f"  {'.piped':<38}  Set to '1' when stdin prompt text is present, else '' (current: {bvars['.piped']!r})\n")
-    sys.stdout.write(f"  {'.workdir':<38}  Canonical resolved target Workdir (current: {bvars['.workdir']!r})\n")
-    sys.stdout.write(f"  {'.dir':<38}  Canonical resolved root {SPEC_FILE_NAME} directory (current: {bvars['.dir']!r})\n")
-    if pkg_id is not None:
-        rules_dict, bundles_dict = _get_package_catalog(pkg_id, work_dir=wdir)
-        _write_catalog_section(pkg_id, f"{pkg_id}:", rules_dict, bundles_dict, include_empty_rules_header=True)
-        return 0
-
-    printed_any = False
-    local_rules, local_bundles = _load_package_from_dir(wdir)
-    if _is_embedded_producer_pkg(".", work_dir=wdir):
-        for ek, ev in _embedded_producer_rules().items():
-            local_rules.setdefault(ek, ev)
-        local_rules = dict(sorted(local_rules.items()))
-    if local_rules or local_bundles:
-        _write_catalog_section("agents/", "", local_rules, local_bundles, include_empty_rules_header=False)
-        printed_any = True
-
-    for ref_pkg in _referenced_packages_in_spec(wdir / SPEC_FILE_NAME):
-        try:
-            r_dict, b_dict = _get_package_catalog(ref_pkg, work_dir=wdir)
-        except SystemExit:
-            continue
-        if r_dict or b_dict:
-            _write_catalog_section(ref_pkg, f"{ref_pkg}:", r_dict, b_dict, include_empty_rules_header=False)
-            printed_any = True
-
-    if not printed_any:
-        prog = prog_name()
-        sys.stdout.write(
-            f"\nNo local agents/ catalog or {SPEC_FILE_NAME} packages found in {wdir} "
-            f"(run '{prog} --list <owner>/<repo>' to inspect a package).\n"
-        )
-    return 0
-
-
 def _git_run(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(repo_root), *args],
@@ -1631,73 +1597,6 @@ def cmd_update_cache() -> int:
         f"{counts['skipped']} skipped, {counts['failed']} failed.\n"
     )
     return 1 if counts["failed"] else 0
-
-
-VAR_NAME_RE = re.compile(VAR_NAME_PATTERN)
-
-
-RULE_VAR_RE = re.compile(rf"\{{{{({VAR_NAME_PATTERN})(?::([^{{}}]*))?\}}}}")
-
-
-def _render_rule_vars(text: str, vars_map: dict[str, str]) -> str:
-    return RULE_VAR_RE.sub(lambda m: vars_map.get(m.group(1), m.group(2) or ""), text)
-
-
-def _detect_os_name() -> str:
-    if sys.platform == "darwin":
-        return "macos"
-    return "linux"
-
-
-def _detect_vcs_name(work_dir: Path | None = None) -> str:
-    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
-    cur = wdir
-    while True:
-        if (cur / ".git").exists():
-            return "git"
-        if (cur / "CVS").is_dir():
-            return "cvs"
-        if cur.parent == cur:
-            break
-        cur = cur.parent
-    return ""
-
-
-def builtin_vars(
-    work_dir: Path | None = None,
-    piped: bool = False,
-    spec_dir: Path | None = None,
-) -> dict[str, str]:
-    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
-    sdir = (spec_dir if spec_dir is not None else wdir).resolve()
-    return {
-        ".os": _detect_os_name(),
-        ".vcs": _detect_vcs_name(wdir),
-        ".piped": "1" if piped else "",
-        ".workdir": str(wdir),
-        ".dir": str(sdir),
-    }
-
-
-def env_vars(prog: str | None = None) -> dict[str, str]:
-    raw = os.environ.get("CONTEXT_BUNDLE_VARS", "").strip()
-    if not raw:
-        return {}
-    p = prog or prog_name()
-    try:
-        tokens = shlex.split(raw)
-    except ValueError as exc:
-        raise SystemExit(f"{p}: invalid CONTEXT_BUNDLE_VARS={raw!r}: {exc}")
-    out: dict[str, str] = {}
-    for tok in tokens:
-        if "=" not in tok:
-            raise SystemExit(f"{p}: invalid entry {tok!r} in CONTEXT_BUNDLE_VARS (expected key=val)")
-        k, v = tok.split("=", 1)
-        k_clean = k.strip()
-        if not VAR_NAME_RE.fullmatch(k_clean):
-            raise SystemExit(f"{p}: invalid variable name {k_clean!r} in CONTEXT_BUNDLE_VARS")
-        out[k_clean] = v.strip()
-    return out
 
 
 def _split_cond_values(expected: str, tok: str, cond_expr: str, prog: str) -> tuple[str, ...]:
@@ -2216,6 +2115,50 @@ def _is_nested_repo_shorthand(
     return True
 
 
+def _qualify_nested_target(
+    target: str,
+    work_dir: Path | None,
+    bundle_dir: Path | None,
+    default_pkg: str | None,
+    pkg_dir: Path | None,
+    prog: str,
+    kind: str = "bundle",
+) -> str:
+    if (
+        default_pkg is not None
+        and _is_url_spec(default_pkg)
+        and not _is_url_spec(target)
+        and ":" not in target
+        and not target.strip().startswith(("/", "~/"))
+    ):
+        return _resolve_relative_url_target(target, default_pkg, kind=kind)
+    if _is_local_path_spec(target) and not Path(target).expanduser().is_absolute():
+        if default_pkg is not None and pkg_dir is not None and bundle_dir is not None:
+            resolved = (bundle_dir / target).resolve()
+            try:
+                rel = resolved.relative_to(pkg_dir.resolve())
+            except ValueError:
+                raise SystemExit(f"{prog}: package path escapes package root: {target}")
+            return f"{default_pkg}:{rel.as_posix()}"
+        if bundle_dir is not None and work_dir is not None and bundle_dir.resolve() != work_dir.resolve():
+            return (bundle_dir / target).resolve().as_posix()
+    elif (
+        ":" not in target
+        and not target.startswith(("http://", "https://", "file://"))
+        and default_pkg is not None
+    ):
+        if _is_nested_repo_shorthand(
+            target,
+            default_pkg,
+            pkg_dir=pkg_dir,
+            work_dir=work_dir,
+            kind=kind,
+        ):
+            return target
+        return f"{default_pkg}:{target}"
+    return target
+
+
 def _parse_target_spec(
     spec: str,
     default_pkg: str | None = None,
@@ -2583,25 +2526,6 @@ def collect_directive_items(
     return [(canonical_uid, prov, rendered, list(base_chain))]
 
 
-def format_bundle_part_marker(nonce: str, meta: dict[str, object]) -> str:
-    payload = json.dumps(meta, ensure_ascii=False).replace("-->", "--\\u003e")
-    return f"<!-- bundle:{nonce}:part {payload} -->"
-
-
-def format_bundle_end_marker(nonce: str) -> str:
-    return f"<!-- bundle:{nonce}:end -->"
-
-
-def wrap_bundle_fragment(nonce: str | None, meta: dict[str, object], content: str) -> str:
-    if not nonce:
-        return content
-    part_line = format_bundle_part_marker(nonce, meta)
-    end_line = format_bundle_end_marker(nonce)
-    if content:
-        return f"{part_line}\n{content}\n{end_line}"
-    return f"{part_line}\n{end_line}"
-
-
 def format_collected_rules(
     items: list[tuple[str, str, str, list[str]]],
     verbose: bool = False,
@@ -2822,6 +2746,56 @@ def materialize_packages(block: CompiledBlock, root: Path) -> None:
             raise _fail(f"invalid embedded file path {slug} {rel}") from None
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content + "\n", encoding="utf-8")
+
+
+def find_spec_file(start_dir: Path | None = None) -> Path | None:
+    cur = (start_dir if start_dir is not None else Path.cwd()).resolve()
+    candidate = cur / SPEC_FILE_NAME
+    return candidate if candidate.is_file() else None
+
+
+def _compiled_block_of(path: Path) -> CompiledBlock | None:
+    return parse_compiled_block(path.read_text(encoding="utf-8", errors="replace"), label=path.name)
+
+
+def _resolve_spec_path(wdir: Path, spec_path: Path, prog: str) -> Path:
+    cand = spec_path.expanduser()
+    cand = cand if cand.is_absolute() else wdir / cand
+    if not cand.is_file():
+        sys.stderr.write(f"{prog}: bundle source not found: {spec_path}\n")
+        raise SystemExit(2)
+    return cand.resolve()
+
+
+def _default_spec_file(wdir: Path) -> tuple[Path, CompiledBlock | None] | None:
+    """Compiled AGENTS.md block when present in wdir, else .context.bundle, else None."""
+    agents_md = wdir / AGENTS_MD_NAME
+    if agents_md.is_file():
+        block = _compiled_block_of(agents_md)
+        if block is not None:
+            return agents_md.resolve(), block
+    spec = find_spec_file(wdir)
+    return (spec, None) if spec is not None else None
+
+
+def _open_compiled_overlay(block: CompiledBlock | None) -> tempfile.TemporaryDirectory[str] | None:
+    """Materialize embedded packages and resolve remote packages strictly from them."""
+    if block is None:
+        return None
+    tmp = tempfile.TemporaryDirectory(prefix="context-compiled-")
+    try:
+        materialize_packages(block, Path(tmp.name))
+    except BaseException:
+        tmp.cleanup()
+        raise
+    set_package_overlay(Path(tmp.name))
+    return tmp
+
+
+def _close_compiled_overlay(tmp: tempfile.TemporaryDirectory[str] | None) -> None:
+    set_package_overlay(None)
+    if tmp is not None:
+        tmp.cleanup()
 
 
 _LINE_RANGE_RE = re.compile(r"^(.*?):(\d+)(?:-(\d+))?$")
@@ -3311,13 +3285,6 @@ def strip_section_header(content: str, header: str) -> str:
     return content[len(prefix) :] if content.startswith(prefix) else content
 
 
-def _trust_sibling_fn(mod_name: str, attr: str):
-    fn = globals().get(attr)
-    if fn is not None:
-        return fn
-    return getattr(__import__(f"{__package__}.{mod_name}", fromlist=[attr]), attr)
-
-
 def _extract_subshell_command(expr: str) -> str | None:
     s = expr.strip()
     if s.startswith("$(") and s.endswith(")") and len(s) >= 3:
@@ -3475,7 +3442,7 @@ def _collect_spec_trust_tree(
                 continue
             cur_bdir = bundle_dir if bundle_dir is not None else root_dir
             try:
-                lookup_target = _trust_sibling_fn("bundle_spec", "_qualify_nested_target")(
+                lookup_target = _qualify_nested_target(
                     target, root_dir, cur_bdir, default_pkg, pkg_dir, p, kind="bundle"
                 )
                 canonical_bundle, inc_text, child_pkg, child_pkg_dir, child_bdir = _resolve_bundle_context(
@@ -3777,9 +3744,9 @@ def cmd_trust(argv: list[str] | None = None) -> int:
         return 0
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
     found = (
-        (_trust_sibling_fn("bundle", "_resolve_spec_path")(wdir, spec_path, prog), None)
+        (_resolve_spec_path(wdir, spec_path, prog), None)
         if spec_path is not None
-        else _trust_sibling_fn("bundle", "_default_spec_file")(wdir)
+        else _default_spec_file(wdir)
     )
     spec_file = found[0] if found is not None else None
     if revoke:
@@ -3802,15 +3769,159 @@ def cmd_trust(argv: list[str] | None = None) -> int:
     if spec_file is None:
         sys.stderr.write(f"{prog}: {SPEC_FILE_NAME} not found in {wdir}\n")
         return 2
-    overlay = _trust_sibling_fn("bundle", "_open_compiled_overlay")(
-        _trust_sibling_fn("bundle", "_compiled_block_of")(spec_file)
-    )
+    overlay = _open_compiled_overlay(_compiled_block_of(spec_file))
     try:
         resolved, digest = trust_spec_file(spec_file)
     finally:
-        _trust_sibling_fn("bundle", "_close_compiled_overlay")(overlay)
+        _close_compiled_overlay(overlay)
     sys.stdout.write(f"{prog}: trusted {resolved} (sha256:{digest})\n")
     return 0
+
+
+def _has_unsafe_shell_syntax(cmd_str: str) -> bool:
+    in_single = False
+    in_double = False
+    escaped = False
+    for ch in cmd_str:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_single:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if not in_single and ch in ("$", "`"):
+            return True
+        if not in_single and not in_double and ch in ("|", "&", ";", "<", ">", "(", ")", "{", "}", "\n", "\r"):
+            return True
+    return in_single or in_double or escaped
+
+
+def _open_progress_tty(tty_path: str | Path = "/dev/tty"):
+    """Open the controlling terminal for live cmd progress, or fallback to interactive stderr."""
+    stderr_tty = False
+    try:
+        stderr_tty = bool(sys.stderr and sys.stderr.isatty())
+    except Exception:
+        stderr_tty = False
+    if not stderr_tty and str(tty_path) == "/dev/tty":
+        return None, False
+    if stderr_tty and str(tty_path) == "/dev/tty":
+        try:
+            sys.stderr.fileno()
+        except (AttributeError, OSError, ValueError):
+            return sys.stderr, False
+    try:
+        stream = open(tty_path, "w", encoding="utf-8", errors="replace")
+        if str(tty_path) == "/dev/tty":
+            try:
+                if not stream.isatty():
+                    stream.close()
+                    return (sys.stderr, False) if stderr_tty else (None, False)
+            except Exception:
+                stream.close()
+                return (sys.stderr, False) if stderr_tty else (None, False)
+        return stream, True
+    except OSError:
+        if stderr_tty:
+            return sys.stderr, False
+        return None, False
+
+
+def _format_cmd_progress(cmd_str: str, max_len: int = 72) -> str:
+    single = " ".join(cmd_str.strip().split())
+    if len(single) > max_len:
+        single = single[: max_len - 3] + "..."
+    return f"{prog_name()}: $ {single}"
+
+
+def _write_tty_progress(stream, text: str) -> None:
+    if stream is None:
+        return
+    no_color = bool(os.environ.get("NO_COLOR", "").strip()) or os.environ.get("TERM", "") == "dumb"
+    try:
+        if no_color:
+            stream.write(f"{text}\n")
+        else:
+            stream.write(f"\033[2m{text}\033[0m\n")
+        stream.flush()
+    except OSError:
+        pass
+
+
+def _run_spec_command(
+    cmd_str: str,
+    cwd: Path,
+    *,
+    show_progress: bool = False,
+    tty_path: str | Path = "/dev/tty",
+) -> tuple[int, str, int]:
+    t0 = time.monotonic()
+    prog = prog_name()
+    self_dir = str(Path(__file__).resolve().parent)
+    progress_stream = None
+    close_stream = False
+    if show_progress:
+        progress_stream, close_stream = _open_progress_tty(tty_path)
+        if progress_stream is not None:
+            _write_tty_progress(progress_stream, _format_cmd_progress(cmd_str))
+    try:
+        if not _has_unsafe_shell_syntax(cmd_str) and re.match(rf"^(?:{re.escape(prog)}|context)\s+--tree(?:\s+.*)?$", cmd_str):
+            try:
+                parts = shlex.split(cmd_str)[2:]
+                out = _tree_from_args(parts, default_dir=cwd).rstrip()
+                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+                return 0, out, elapsed_ms
+            except SystemExit as exc:
+                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+                return 1, str(exc), elapsed_ms
+
+        shell_bin = os.environ.get("CONTEXT_BUNDLE_SHELL", "").strip() or "bash"
+        env = {**os.environ, "PYTHONUTF8": "1"}
+        env["PATH"] = f"{self_dir}{os.pathsep}{Path.home() / '.local/bin'}{os.pathsep}{env.get('PATH', '')}"
+        stderr_fd: int | None = None
+        if progress_stream is not None:
+            try:
+                fd = progress_stream.fileno()
+                if isinstance(fd, int) and fd >= 0:
+                    stderr_fd = fd
+            except (AttributeError, OSError, ValueError):
+                stderr_fd = None
+        try:
+            r = subprocess.run(
+                [shell_bin, "-c", cmd_str],
+                cwd=str(cwd),
+                stdout=subprocess.PIPE,
+                stderr=stderr_fd if stderr_fd is not None else subprocess.PIPE,
+                env=env,
+                check=False,
+            )
+            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+            out_text = (r.stdout or b"").decode("utf-8", errors="replace").rstrip()
+            err_raw = (r.stderr or b"").decode("utf-8", errors="replace")
+            if progress_stream is not None and stderr_fd is None and err_raw:
+                try:
+                    progress_stream.write(err_raw)
+                    progress_stream.flush()
+                except OSError:
+                    pass
+            if r.returncode != 0 and not out_text and err_raw.rstrip():
+                out_text = err_raw.rstrip()
+            return r.returncode, out_text, elapsed_ms
+        except OSError as exc:
+            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
+            return 1, f"[error running {cmd_str!r}: {exc}]", elapsed_ms
+    finally:
+        if progress_stream is not None and close_stream:
+            try:
+                progress_stream.close()
+            except OSError:
+                pass
 
 
 class CmdOptions:
@@ -3938,13 +4049,6 @@ def _parse_cmd_directive(
     return final_cmd, _parse_cmd_options(final_opts, rendered_line, bundle_label, prog)
 
 
-def _bundle_spec_run_cmd(*args, **kwargs):
-    fn = globals().get("_run_spec_command")
-    if fn is None:
-        fn = getattr(__import__(f"{__package__}.bundle", fromlist=["_run_spec_command"]), "_run_spec_command")
-    return fn(*args, **kwargs)
-
-
 def _normalize_header_name(raw_key: str) -> str:
     segments = []
     for dot_part in raw_key.strip().split("."):
@@ -4032,7 +4136,7 @@ def _eval_dynamic_expr(
         if subshell_cache is not None and cache_key in subshell_cache:
             return subshell_cache[cache_key]
         cwd = (work_dir if work_dir is not None else Path.cwd()).resolve()
-        rc, out, _ = _bundle_spec_run_cmd(
+        rc, out, _ = _run_spec_command(
             cmd,
             cwd,
             show_progress=show_progress,
@@ -4054,50 +4158,6 @@ def _split_file_items(raw_expr: str, is_dynamic: bool) -> list[str]:
         return [tok.strip() for tok in shlex.split(raw_expr) if tok.strip()]
     except ValueError:
         return [tok.strip() for tok in raw_expr.split() if tok.strip()]
-
-
-def _qualify_nested_target(
-    target: str,
-    work_dir: Path | None,
-    bundle_dir: Path | None,
-    default_pkg: str | None,
-    pkg_dir: Path | None,
-    prog: str,
-    kind: str = "bundle",
-) -> str:
-    if (
-        default_pkg is not None
-        and _is_url_spec(default_pkg)
-        and not _is_url_spec(target)
-        and ":" not in target
-        and not target.strip().startswith(("/", "~/"))
-    ):
-        return _resolve_relative_url_target(target, default_pkg, kind=kind)
-    if _is_local_path_spec(target) and not Path(target).expanduser().is_absolute():
-        if default_pkg is not None and pkg_dir is not None and bundle_dir is not None:
-            resolved = (bundle_dir / target).resolve()
-            try:
-                rel = resolved.relative_to(pkg_dir.resolve())
-            except ValueError:
-                raise SystemExit(f"{prog}: package path escapes package root: {target}")
-            return f"{default_pkg}:{rel.as_posix()}"
-        if bundle_dir is not None and work_dir is not None and bundle_dir.resolve() != work_dir.resolve():
-            return (bundle_dir / target).resolve().as_posix()
-    elif (
-        ":" not in target
-        and not target.startswith(("http://", "https://", "file://"))
-        and default_pkg is not None
-    ):
-        if _is_nested_repo_shorthand(
-            target,
-            default_pkg,
-            pkg_dir=pkg_dir,
-            work_dir=work_dir,
-            kind=kind,
-        ):
-            return target
-        return f"{default_pkg}:{target}"
-    return target
 
 
 def _static_inspect_root_trust_ast(
@@ -4836,158 +4896,6 @@ def env_plain() -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
-def find_spec_file(start_dir: Path | None = None) -> Path | None:
-    cur = (start_dir if start_dir is not None else Path.cwd()).resolve()
-    candidate = cur / SPEC_FILE_NAME
-    return candidate if candidate.is_file() else None
-
-
-def _has_unsafe_shell_syntax(cmd_str: str) -> bool:
-    in_single = False
-    in_double = False
-    escaped = False
-    for ch in cmd_str:
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and not in_single:
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-            continue
-        if ch == '"' and not in_single:
-            in_double = not in_double
-            continue
-        if not in_single and ch in ("$", "`"):
-            return True
-        if not in_single and not in_double and ch in ("|", "&", ";", "<", ">", "(", ")", "{", "}", "\n", "\r"):
-            return True
-    return in_single or in_double or escaped
-
-
-def _open_progress_tty(tty_path: str | Path = "/dev/tty"):
-    """Open the controlling terminal for live cmd progress, or fallback to interactive stderr."""
-    stderr_tty = False
-    try:
-        stderr_tty = bool(sys.stderr and sys.stderr.isatty())
-    except Exception:
-        stderr_tty = False
-    if not stderr_tty and str(tty_path) == "/dev/tty":
-        return None, False
-    if stderr_tty and str(tty_path) == "/dev/tty":
-        try:
-            sys.stderr.fileno()
-        except (AttributeError, OSError, ValueError):
-            return sys.stderr, False
-    try:
-        stream = open(tty_path, "w", encoding="utf-8", errors="replace")
-        if str(tty_path) == "/dev/tty":
-            try:
-                if not stream.isatty():
-                    stream.close()
-                    return (sys.stderr, False) if stderr_tty else (None, False)
-            except Exception:
-                stream.close()
-                return (sys.stderr, False) if stderr_tty else (None, False)
-        return stream, True
-    except OSError:
-        if stderr_tty:
-            return sys.stderr, False
-        return None, False
-
-
-def _format_cmd_progress(cmd_str: str, max_len: int = 72) -> str:
-    single = " ".join(cmd_str.strip().split())
-    if len(single) > max_len:
-        single = single[: max_len - 3] + "..."
-    return f"{prog_name()}: $ {single}"
-
-
-def _write_tty_progress(stream, text: str) -> None:
-    if stream is None:
-        return
-    no_color = bool(os.environ.get("NO_COLOR", "").strip()) or os.environ.get("TERM", "") == "dumb"
-    try:
-        if no_color:
-            stream.write(f"{text}\n")
-        else:
-            stream.write(f"\033[2m{text}\033[0m\n")
-        stream.flush()
-    except OSError:
-        pass
-
-
-def _run_spec_command(
-    cmd_str: str,
-    cwd: Path,
-    *,
-    show_progress: bool = False,
-    tty_path: str | Path = "/dev/tty",
-) -> tuple[int, str, int]:
-    t0 = time.monotonic()
-    prog = prog_name()
-    self_dir = str(Path(__file__).resolve().parent)
-    progress_stream = None
-    close_stream = False
-    if show_progress:
-        progress_stream, close_stream = _open_progress_tty(tty_path)
-        if progress_stream is not None:
-            _write_tty_progress(progress_stream, _format_cmd_progress(cmd_str))
-    try:
-        if not _has_unsafe_shell_syntax(cmd_str) and re.match(rf"^(?:{re.escape(prog)}|context)\s+--tree(?:\s+.*)?$", cmd_str):
-            try:
-                parts = shlex.split(cmd_str)[2:]
-                out = _tree_from_args(parts, default_dir=cwd).rstrip()
-                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-                return 0, out, elapsed_ms
-            except SystemExit as exc:
-                elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-                return 1, str(exc), elapsed_ms
-
-        shell_bin = os.environ.get("CONTEXT_BUNDLE_SHELL", "").strip() or "bash"
-        env = {**os.environ, "PYTHONUTF8": "1"}
-        env["PATH"] = f"{self_dir}{os.pathsep}{Path.home() / '.local/bin'}{os.pathsep}{env.get('PATH', '')}"
-        stderr_fd: int | None = None
-        if progress_stream is not None:
-            try:
-                fd = progress_stream.fileno()
-                if isinstance(fd, int) and fd >= 0:
-                    stderr_fd = fd
-            except (AttributeError, OSError, ValueError):
-                stderr_fd = None
-        try:
-            r = subprocess.run(
-                [shell_bin, "-c", cmd_str],
-                cwd=str(cwd),
-                stdout=subprocess.PIPE,
-                stderr=stderr_fd if stderr_fd is not None else subprocess.PIPE,
-                env=env,
-                check=False,
-            )
-            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-            out_text = (r.stdout or b"").decode("utf-8", errors="replace").rstrip()
-            err_raw = (r.stderr or b"").decode("utf-8", errors="replace")
-            if progress_stream is not None and stderr_fd is None and err_raw:
-                try:
-                    progress_stream.write(err_raw)
-                    progress_stream.flush()
-                except OSError:
-                    pass
-            if r.returncode != 0 and not out_text and err_raw.rstrip():
-                out_text = err_raw.rstrip()
-            return r.returncode, out_text, elapsed_ms
-        except OSError as exc:
-            elapsed_ms = max(0, int(round((time.monotonic() - t0) * 1000)))
-            return 1, f"[error running {cmd_str!r}: {exc}]", elapsed_ms
-    finally:
-        if progress_stream is not None and close_stream:
-            try:
-                progress_stream.close()
-            except OSError:
-                pass
-
-
 def _run_cmd(
     cmd_str: str,
     cwd: Path,
@@ -5056,30 +4964,6 @@ def _truncate_cmd_output(
     return kept_text + trailer, True, warn_msg
 
 
-def _compiled_block_of(path: Path) -> CompiledBlock | None:
-    return parse_compiled_block(path.read_text(encoding="utf-8", errors="replace"), label=path.name)
-
-
-def _resolve_spec_path(wdir: Path, spec_path: Path, prog: str) -> Path:
-    cand = spec_path.expanduser()
-    cand = cand if cand.is_absolute() else wdir / cand
-    if not cand.is_file():
-        sys.stderr.write(f"{prog}: bundle source not found: {spec_path}\n")
-        raise SystemExit(2)
-    return cand.resolve()
-
-
-def _default_spec_file(wdir: Path) -> tuple[Path, CompiledBlock | None] | None:
-    """Compiled AGENTS.md block when present in wdir, else .context.bundle, else None."""
-    agents_md = wdir / AGENTS_MD_NAME
-    if agents_md.is_file():
-        block = _compiled_block_of(agents_md)
-        if block is not None:
-            return agents_md.resolve(), block
-    spec = find_spec_file(wdir)
-    return (spec, None) if spec is not None else None
-
-
 def _stale_compiled_notes(spec_file: Path, block: CompiledBlock, prog: str) -> list[str]:
     source = block.attrs.get("source", "")
     recorded = block.attrs.get("sha256", "")
@@ -5115,26 +4999,6 @@ def _select_spec_source(
         spec_file, block = found
     notes = _stale_compiled_notes(spec_file, block, prog) if block is not None else []
     return spec_file, block, notes
-
-
-def _open_compiled_overlay(block: CompiledBlock | None) -> tempfile.TemporaryDirectory[str] | None:
-    """Materialize embedded packages and resolve remote packages strictly from them."""
-    if block is None:
-        return None
-    tmp = tempfile.TemporaryDirectory(prefix="context-compiled-")
-    try:
-        materialize_packages(block, Path(tmp.name))
-    except BaseException:
-        tmp.cleanup()
-        raise
-    set_package_overlay(Path(tmp.name))
-    return tmp
-
-
-def _close_compiled_overlay(tmp: tempfile.TemporaryDirectory[str] | None) -> None:
-    set_package_overlay(None)
-    if tmp is not None:
-        tmp.cleanup()
 
 
 def build_bundle(
@@ -6128,6 +5992,119 @@ def _run_rule_command(args: list[str], prog: str) -> int:
     out = format_collected_rules(items, verbose=verbose)
     if out:
         sys.stdout.write(out + "\n")
+    return 0
+
+
+def _write_catalog_section(
+    pkg_label: str,
+    target_prefix: str,
+    rules_dict: dict[str, tuple[str, str]],
+    bundles_dict: dict[str, tuple[str, str]],
+    include_empty_rules_header: bool = True,
+) -> None:
+    if bundles_dict:
+        sys.stdout.write(f"\nBundles in '{pkg_label}' (use as 'bundle {target_prefix}<bundle>'):\n")
+        for k, (desc, body) in bundles_dict.items():
+            target_tag = f"{target_prefix}{k}"
+            sys.stdout.write(f"  {target_tag:<38}  {desc}\n")
+            for cond_expr, line in strip_if_blocks_and_lines(body):
+                if not cond_expr:
+                    cond_s = ""
+                elif cond_expr == "else" or cond_expr.startswith("elif "):
+                    cond_s = f"{cond_expr} "
+                else:
+                    cond_s = f"if {cond_expr} "
+                sys.stdout.write(f"  {'':<38}    {cond_s}{line}\n")
+    if rules_dict or include_empty_rules_header:
+        sys.stdout.write(f"\nAtomic rules in '{pkg_label}' (use as 'rule {target_prefix}<rule>'):\n")
+        for k, (desc, _) in rules_dict.items():
+            target_tag = f"{target_prefix}{k}"
+            sys.stdout.write(f"  {target_tag:<38}  {desc}\n")
+
+
+def _referenced_packages_in_spec(spec_file: Path) -> list[str]:
+    if not spec_file.is_file():
+        return []
+    try:
+        raw_text = spec_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    pkgs: list[str] = []
+    for raw_line in raw_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not (stripped.startswith("bundle ") or stripped.startswith("rule ")):
+            continue
+        try:
+            parts = shlex.split(stripped)
+        except ValueError:
+            continue
+        if len(parts) < 2:
+            continue
+        kind = parts[0]
+        if kind == "rule":
+            try:
+                tokens, _ = _parse_rule_directive_tokens(parts[1:], prog_name(), work_dir=spec_file.parent)
+            except SystemExit:
+                tokens = [t for t in parts[1:] if "=" not in t]
+        else:
+            tokens = [t for t in parts[1:] if "=" not in t][:1]
+        for tok in tokens:
+            if "{" in tok or tok.startswith(("http://", "https://", "file://")):
+                continue
+            if ":" in tok:
+                pkg = tok.split(":", 1)[0].strip()
+            elif _is_repo_shorthand_spec(tok) or _is_local_path_spec(tok):
+                pkg = tok.strip()
+            else:
+                continue
+            if pkg and pkg not in pkgs:
+                if _is_local_path_spec(pkg) and not ((spec_file.parent / pkg).resolve() / "agents").is_dir():
+                    continue
+                pkgs.append(pkg)
+    return pkgs
+
+
+def cmd_list_rules(pkg_id: str | None = None, work_dir: Path | None = None) -> int:
+    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
+    bvars = builtin_vars(wdir)
+    sys.stdout.write("Built-in variables (usable in 'if' conditions and rule templates):\n")
+    sys.stdout.write(f"  {'.os':<38}  Active operating system (linux, macos; current: {bvars['.os']!r})\n")
+    sys.stdout.write(f"  {'.vcs':<38}  Detected repository VCS (git, cvs, or ''; current: {bvars['.vcs']!r})\n")
+    sys.stdout.write(f"  {'.piped':<38}  Set to '1' when stdin prompt text is present, else '' (current: {bvars['.piped']!r})\n")
+    sys.stdout.write(f"  {'.workdir':<38}  Canonical resolved target Workdir (current: {bvars['.workdir']!r})\n")
+    sys.stdout.write(f"  {'.dir':<38}  Canonical resolved root {SPEC_FILE_NAME} directory (current: {bvars['.dir']!r})\n")
+    if pkg_id is not None:
+        rules_dict, bundles_dict = _get_package_catalog(pkg_id, work_dir=wdir)
+        _write_catalog_section(pkg_id, f"{pkg_id}:", rules_dict, bundles_dict, include_empty_rules_header=True)
+        return 0
+
+    printed_any = False
+    local_rules, local_bundles = _load_package_from_dir(wdir)
+    if _is_embedded_producer_pkg(".", work_dir=wdir):
+        for ek, ev in _embedded_producer_rules().items():
+            local_rules.setdefault(ek, ev)
+        local_rules = dict(sorted(local_rules.items()))
+    if local_rules or local_bundles:
+        _write_catalog_section("agents/", "", local_rules, local_bundles, include_empty_rules_header=False)
+        printed_any = True
+
+    for ref_pkg in _referenced_packages_in_spec(wdir / SPEC_FILE_NAME):
+        try:
+            r_dict, b_dict = _get_package_catalog(ref_pkg, work_dir=wdir)
+        except SystemExit:
+            continue
+        if r_dict or b_dict:
+            _write_catalog_section(ref_pkg, f"{ref_pkg}:", r_dict, b_dict, include_empty_rules_header=False)
+            printed_any = True
+
+    if not printed_any:
+        prog = prog_name()
+        sys.stdout.write(
+            f"\nNo local agents/ catalog or {SPEC_FILE_NAME} packages found in {wdir} "
+            f"(run '{prog} --list <owner>/<repo>' to inspect a package).\n"
+        )
     return 0
 
 

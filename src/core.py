@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 import os
+import re
+import shlex
 import sys
 import textwrap
 from pathlib import Path
@@ -15,6 +18,7 @@ from src.header import (
     HELP_PROSE_WIDTH,
     HELP_SECTIONS,
     HELP_USAGE,
+    VAR_NAME_PATTERN,
 )
 
 def prog_name() -> str:
@@ -128,3 +132,89 @@ def embedded_bundle_rule_text() -> str:
             raise SystemExit(f"{prog_name()}: embedded rule not found: {src_rule}")
         raw = src_rule.read_text(encoding="utf-8")
     return raw.replace("{{cmd:context}}", f"{{{{cmd:{prog_name()}}}}}")
+
+
+VAR_NAME_RE = re.compile(VAR_NAME_PATTERN)
+
+
+RULE_VAR_RE = re.compile(rf"\{{{{({VAR_NAME_PATTERN})(?::([^{{}}]*))?\}}}}")
+
+
+def _render_rule_vars(text: str, vars_map: dict[str, str]) -> str:
+    return RULE_VAR_RE.sub(lambda m: vars_map.get(m.group(1), m.group(2) or ""), text)
+
+
+def _detect_os_name() -> str:
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def _detect_vcs_name(work_dir: Path | None = None) -> str:
+    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
+    cur = wdir
+    while True:
+        if (cur / ".git").exists():
+            return "git"
+        if (cur / "CVS").is_dir():
+            return "cvs"
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return ""
+
+
+def builtin_vars(
+    work_dir: Path | None = None,
+    piped: bool = False,
+    spec_dir: Path | None = None,
+) -> dict[str, str]:
+    wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
+    sdir = (spec_dir if spec_dir is not None else wdir).resolve()
+    return {
+        ".os": _detect_os_name(),
+        ".vcs": _detect_vcs_name(wdir),
+        ".piped": "1" if piped else "",
+        ".workdir": str(wdir),
+        ".dir": str(sdir),
+    }
+
+
+def env_vars(prog: str | None = None) -> dict[str, str]:
+    raw = os.environ.get("CONTEXT_BUNDLE_VARS", "").strip()
+    if not raw:
+        return {}
+    p = prog or prog_name()
+    try:
+        tokens = shlex.split(raw)
+    except ValueError as exc:
+        raise SystemExit(f"{p}: invalid CONTEXT_BUNDLE_VARS={raw!r}: {exc}")
+    out: dict[str, str] = {}
+    for tok in tokens:
+        if "=" not in tok:
+            raise SystemExit(f"{p}: invalid entry {tok!r} in CONTEXT_BUNDLE_VARS (expected key=val)")
+        k, v = tok.split("=", 1)
+        k_clean = k.strip()
+        if not VAR_NAME_RE.fullmatch(k_clean):
+            raise SystemExit(f"{p}: invalid variable name {k_clean!r} in CONTEXT_BUNDLE_VARS")
+        out[k_clean] = v.strip()
+    return out
+
+
+def format_bundle_part_marker(nonce: str, meta: dict[str, object]) -> str:
+    payload = json.dumps(meta, ensure_ascii=False).replace("-->", "--\\u003e")
+    return f"<!-- bundle:{nonce}:part {payload} -->"
+
+
+def format_bundle_end_marker(nonce: str) -> str:
+    return f"<!-- bundle:{nonce}:end -->"
+
+
+def wrap_bundle_fragment(nonce: str | None, meta: dict[str, object], content: str) -> str:
+    if not nonce:
+        return content
+    part_line = format_bundle_part_marker(nonce, meta)
+    end_line = format_bundle_end_marker(nonce)
+    if content:
+        return f"{part_line}\n{content}\n{end_line}"
+    return f"{part_line}\n{end_line}"

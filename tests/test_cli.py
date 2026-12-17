@@ -586,6 +586,75 @@ class TestCLI(AgentsBundleTestCase):
         self.assertEqual(r_bad_interp.returncode, 2, msg=r_bad_interp.stderr)
         self.assertIn("invalid max_lines value 'not_int'", r_bad_interp.stderr)
 
+    def test_cli_bundle_rule_and_list(self):
+        rl_pkg = self._run(
+            [str(SCRIPT), "--list", "vitalio/agents-rules"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self._assert_ok(rl_pkg)
+        self.assertIn("Built-in variables", rl_pkg.stdout)
+        self.assertIn(".piped", rl_pkg.stdout)
+        self.assertNotIn(".os (os)", rl_pkg.stdout)
+        self.assertIn("if .os=linux rule os/linux", rl_pkg.stdout)
+        self.assertIn("Bundles in 'vitalio/agents-rules'", rl_pkg.stdout)
+        self.assertNotIn("os/auto", rl_pkg.stdout)
+        self.assertNotIn("vcs/auto", rl_pkg.stdout)
+
+        with self.subTest(case="--list without pkg and without local agents/ or .context.bundle prints hint"):
+            empty_dir = self.tmp / "empty_list_dir"
+            empty_dir.mkdir()
+            rl_empty = self._run([str(SCRIPT), "--list"], cwd=str(empty_dir))
+            self._assert_ok(rl_empty)
+            self.assertIn("Built-in variables", rl_empty.stdout)
+            self.assertIn("No local agents/ catalog or .context.bundle packages found", rl_empty.stdout)
+            self.assertIn("context --list <owner>/<repo>", rl_empty.stdout)
+            self.assertNotIn("vitalio/agents-rules", rl_empty.stdout)
+
+        with self.subTest(case="--list without pkg lists local agents/ and .context.bundle packages"):
+            proj_dir = self.tmp / "proj_list_dir"
+            (proj_dir / "agents").mkdir(parents=True)
+            (proj_dir / "agents" / "local_rule.md").write_text(
+                "# Description: Local repo rule\n- Local rule body.\n",
+                encoding="utf-8",
+            )
+            (proj_dir / "agents" / "local_bundle.bundle").write_text(
+                "# Description: Local repo bundle\nrule local_rule\n",
+                encoding="utf-8",
+            )
+            (proj_dir / ".context.bundle").write_text(
+                "bundle vitalio/agents-rules:core\n",
+                encoding="utf-8",
+            )
+            rl_proj = self._run([str(SCRIPT), "--list"], cwd=str(proj_dir))
+            self._assert_ok(rl_proj)
+            self.assertIn("Bundles in 'agents/' (use as 'bundle <bundle>'):", rl_proj.stdout)
+            self.assertIn("local_bundle", rl_proj.stdout)
+            self.assertIn("Atomic rules in 'agents/' (use as 'rule <rule>'):", rl_proj.stdout)
+            self.assertIn("local_rule", rl_proj.stdout)
+            self.assertIn("Bundles in 'vitalio/agents-rules'", rl_proj.stdout)
+
+        rr = self._run(
+            [str(SCRIPT), "--rule", "vitalio/agents-rules:release/single-file-build"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self._assert_ok(rr)
+        self.assertIn("Single-file build from modular `src/`:", rr.stdout)
+
+    def test_standalone_cli_list_rules_catalog(self):
+        out_buf = io.StringIO()
+        with contextlib.redirect_stdout(out_buf):
+            rc = cli.cmd_list_rules("vitalio/agents-rules", work_dir=self.tmp)
+        self.assertEqual(rc, 0)
+        rendered = out_buf.getvalue()
+        self.assertEqual(rendered.count("Bundles in 'vitalio/agents-rules'"), 1)
+        self.assertEqual(rendered.count("if .os=linux rule os/linux"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

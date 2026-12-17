@@ -6,21 +6,13 @@ import sys
 from pathlib import Path
 
 from src.header import DEFAULT_MAX_CMD_TOKENS, SPEC_FILE_NAME
-from src.core import prog_name
-from src.packages import (
-    _is_external_bundle_source,
-    _is_local_path_spec,
-    _is_url_spec,
-    _resolve_relative_url_target,
-)
+from src.core import VAR_NAME_RE, _render_rule_vars, builtin_vars, prog_name
+from src.packages import _is_external_bundle_source, _is_local_path_spec, _is_url_spec
 from src.rules_engine import (
-    VAR_NAME_RE,
-    _is_nested_repo_shorthand,
     _parse_directive_tokens,
     _parse_rule_directive_tokens,
-    _render_rule_vars,
+    _qualify_nested_target,
     _resolve_bundle_context,
-    builtin_vars,
     conjoin_if_conditions,
     eval_if_condition,
     negate_if_condition,
@@ -31,6 +23,7 @@ from src.trust import (
     _ensure_root_spec_trusted,
     _extract_directive_shell_template,
     _extract_subshell_command,
+    _run_spec_command,
     _split_cmd_directive_raw,
 )
 
@@ -160,13 +153,6 @@ def _parse_cmd_directive(
     return final_cmd, _parse_cmd_options(final_opts, rendered_line, bundle_label, prog)
 
 
-def _bundle_spec_run_cmd(*args, **kwargs):
-    fn = globals().get("_run_spec_command")
-    if fn is None:
-        fn = getattr(__import__(f"{__package__}.bundle", fromlist=["_run_spec_command"]), "_run_spec_command")
-    return fn(*args, **kwargs)
-
-
 def _normalize_header_name(raw_key: str) -> str:
     segments = []
     for dot_part in raw_key.strip().split("."):
@@ -254,7 +240,7 @@ def _eval_dynamic_expr(
         if subshell_cache is not None and cache_key in subshell_cache:
             return subshell_cache[cache_key]
         cwd = (work_dir if work_dir is not None else Path.cwd()).resolve()
-        rc, out, _ = _bundle_spec_run_cmd(
+        rc, out, _ = _run_spec_command(
             cmd,
             cwd,
             show_progress=show_progress,
@@ -276,50 +262,6 @@ def _split_file_items(raw_expr: str, is_dynamic: bool) -> list[str]:
         return [tok.strip() for tok in shlex.split(raw_expr) if tok.strip()]
     except ValueError:
         return [tok.strip() for tok in raw_expr.split() if tok.strip()]
-
-
-def _qualify_nested_target(
-    target: str,
-    work_dir: Path | None,
-    bundle_dir: Path | None,
-    default_pkg: str | None,
-    pkg_dir: Path | None,
-    prog: str,
-    kind: str = "bundle",
-) -> str:
-    if (
-        default_pkg is not None
-        and _is_url_spec(default_pkg)
-        and not _is_url_spec(target)
-        and ":" not in target
-        and not target.strip().startswith(("/", "~/"))
-    ):
-        return _resolve_relative_url_target(target, default_pkg, kind=kind)
-    if _is_local_path_spec(target) and not Path(target).expanduser().is_absolute():
-        if default_pkg is not None and pkg_dir is not None and bundle_dir is not None:
-            resolved = (bundle_dir / target).resolve()
-            try:
-                rel = resolved.relative_to(pkg_dir.resolve())
-            except ValueError:
-                raise SystemExit(f"{prog}: package path escapes package root: {target}")
-            return f"{default_pkg}:{rel.as_posix()}"
-        if bundle_dir is not None and work_dir is not None and bundle_dir.resolve() != work_dir.resolve():
-            return (bundle_dir / target).resolve().as_posix()
-    elif (
-        ":" not in target
-        and not target.startswith(("http://", "https://", "file://"))
-        and default_pkg is not None
-    ):
-        if _is_nested_repo_shorthand(
-            target,
-            default_pkg,
-            pkg_dir=pkg_dir,
-            work_dir=work_dir,
-            kind=kind,
-        ):
-            return target
-        return f"{default_pkg}:{target}"
-    return target
 
 
 def _static_inspect_root_trust_ast(

@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.helpers import AgentsBundleTestCase, BUILD_PY, ROOT, SCRIPT
+
 
 class TestCoreHelpers(unittest.TestCase):
     def setUp(self):
@@ -119,8 +121,6 @@ class TestCoreHelpers(unittest.TestCase):
 
 class TestStandaloneModules(unittest.TestCase):
     def test_every_src_module_imports_standalone(self):
-        from tests.helpers import BUILD_PY, ROOT
-
         spec = importlib.util.spec_from_file_location("build_mod", BUILD_PY)
         self.assertIsNotNone(spec)
         build = importlib.util.module_from_spec(spec)
@@ -139,7 +139,88 @@ class TestStandaloneModules(unittest.TestCase):
                 mirrored_test = ROOT / "tests" / f"test_{stem}.py"
                 self.assertTrue(mirrored_test.is_file(), msg=f"missing mirrored test {mirrored_test}")
 
+        for filename in build.MODULE_ORDER:
+            src_text = (ROOT / "src" / filename).read_text(encoding="utf-8")
+            self.assertNotIn("globals(", src_text, msg=filename)
+            self.assertNotIn("__import__", src_text, msg=filename)
         self.assertLess(len(unittest.case.safe_repr("x" * 500)), 200)
+
+
+class TestCoreVariablesAndMarkers(AgentsBundleTestCase):
+    def test_context_bundle_vars_env_and_cli_override(self):
+        (self.tmp / ".context.bundle").write_text(
+            "bundle vitalio/agents-rules:core lang=English\n"
+            "export lang mode\n"
+            "if mode=custom\n"
+            "    prompt Custom mode active ({{chat_lang:default}})\n",
+            encoding="utf-8",
+        )
+        env = {**os.environ, "CONTEXT_BUNDLE_VARS": "lang=Spanish mode=custom chat_lang=French"}
+        r_env = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, env=env, check=False)
+        self._assert_ok(r_env)
+        self.assertIn("Bundle-Command: context\n", r_env.stdout)
+        self.assertIn("Bundle-Name: vitalio/context-bundle\n", r_env.stdout)
+        self.assertIn("Lang: Spanish\nMode: custom\n", r_env.stdout)
+        self.assertNotIn("Chat-Lang:", r_env.stdout)
+        self.assertIn("in Spanish", r_env.stdout)
+        self.assertIn("Custom mode active (French)", r_env.stdout)
+
+        # CLI key=val overrides CONTEXT_BUNDLE_VARS
+        r_cli = self._run(
+            [str(SCRIPT), "lang=German", "chat_lang=Italian"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self._assert_ok(r_cli)
+        self.assertIn("in German", r_cli.stdout)
+        self.assertIn("Custom mode active (Italian)", r_cli.stdout)
+
+        # Subcommand rule also respects CONTEXT_BUNDLE_VARS and CLI override
+        r_sub = self._run(
+            [str(SCRIPT), "--rule", "vitalio/agents-rules:core/lang"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self._assert_ok(r_sub)
+        self.assertIn("in Spanish", r_sub.stdout)
+
+        r_sub_cli = self._run(
+            [str(SCRIPT), "--rule", "vitalio/agents-rules:core/lang", "lang=Japanese"],
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self._assert_ok(r_sub_cli)
+        self.assertIn("in Japanese", r_sub_cli.stdout)
+
+        # Invalid CONTEXT_BUNDLE_VARS token fails explicitly
+        bad_env = {**os.environ, "CONTEXT_BUNDLE_VARS": "not_a_pair"}
+        r_bad = self._run([str(SCRIPT)], cwd=str(self.tmp), capture_output=True, text=True, env=bad_env, check=False)
+        self.assertNotEqual(r_bad.returncode, 0, msg=f"stdout:\n{r_bad.stdout}\nstderr:\n{r_bad.stderr}")
+        self.assertIn("CONTEXT_BUNDLE_VARS", r_bad.stderr)
+
+    def test_standalone_core_variables_and_fragment_markers(self):
+        core_mod = importlib.import_module("src.core")
+        bvars = core_mod.builtin_vars(self.tmp, piped=True)
+        self.assertEqual(bvars[".piped"], "1")
+        self.assertEqual(bvars[".workdir"], str(self.tmp.resolve()))
+        rendered = core_mod._render_rule_vars("lang={{lang:English}} os={{.os}}", {"lang": "French", **bvars})
+        self.assertIn("lang=French", rendered)
+        wrapped = core_mod.wrap_bundle_fragment("abcd", {"kind": "prompt", "note": "a-->b"}, "hello")
+        self.assertIn("<!-- bundle:abcd:part ", wrapped)
+        self.assertIn("--\\u003e", wrapped)
+        self.assertTrue(wrapped.endswith("\nhello\n<!-- bundle:abcd:end -->"))
+        with mock.patch.dict(os.environ, {"CONTEXT_BUNDLE_VARS": "bad-name!=1"}, clear=False):
+            with self.assertRaises(SystemExit):
+                core_mod.env_vars("context")
 
 
 if __name__ == "__main__":
