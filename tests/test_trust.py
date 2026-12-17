@@ -479,10 +479,23 @@ class TestTrust(AgentsBundleTestCase):
             self._git(init_repo, "commit", "-q", "-m", "init")
             r_init = self._run([str(SCRIPT), "--init"], cwd=str(init_repo))
             self._assert_ok(r_init)
+            init_spec_lines = [
+                ln.strip()
+                for ln in (init_repo / ".context.bundle").read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.strip().startswith("#")
+            ]
+            self.assertIn("cmd git status -sb", init_spec_lines)
+            self.assertNotIn("cmd git branch -vv", init_spec_lines)
+            self.assertNotIn("cmd git log --oneline -10", init_spec_lines)
             self.assertTrue(mod.is_spec_trusted(init_repo / ".context.bundle"))
             r_run = self._run([str(SCRIPT)], cwd=str(init_repo))
             self._assert_ok(r_run)
-            self.assertIn("===== $ git status -sb =====", r_run.stdout)
+            cmd_headers = [
+                ln for ln in r_run.stdout.splitlines() if ln.startswith("===== $ ")
+            ]
+            self.assertIn("===== $ git status -sb =====", cmd_headers)
+            self.assertNotIn("===== $ git branch -vv =====", cmd_headers)
+            self.assertNotIn("===== $ git log --oneline -10 =====", cmd_headers)
 
     def test_flat_trusted_store_schema_and_canonical_shell_template_helper(self):
         mod = self._load_bundle_module()

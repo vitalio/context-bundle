@@ -9,5 +9,3 @@ rule vitalio/agents-rules:collab/docs
 file AGENTS.md
 cmd context --tree
 cmd git status -sb
-cmd git branch -vv
-cmd git log --oneline -10

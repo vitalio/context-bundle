@@ -83,8 +83,6 @@ def default_spec_template(prog: str | None = None) -> str:
         "file AGENTS.md",
         f"cmd {cmd} --tree",
         "cmd git status -sb",
-        "cmd git branch -vv",
-        "cmd git log --oneline -10",
         "",
     ]
     return "\n".join(lines)
