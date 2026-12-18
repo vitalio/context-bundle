@@ -4,7 +4,7 @@ import shlex
 import urllib.parse
 from pathlib import Path
 
-from src.header import PRODUCER_NAME
+from src.header import PRODUCER_NAME, SCOPE_SYSTEM
 from src.core import (
     RULE_VAR_RE,
     VAR_NAME_RE,
@@ -980,6 +980,7 @@ def format_collected_rules(
                 boundary,
                 {
                     "kind": "rule",
+                    "scope": SCOPE_SYSTEM,
                     "id": uid,
                     "chain": chain,
                 },

@@ -556,6 +556,7 @@ class TestBundle(AgentsBundleTestCase):
             rule_recs["vitalio/agents-rules:release/single-file-build"],
             {
                 "kind": "rule",
+                "scope": "system",
                 "id": "vitalio/agents-rules:release/single-file-build",
                 "chain": [".context.bundle"],
             },
@@ -564,6 +565,7 @@ class TestBundle(AgentsBundleTestCase):
             rule_recs["vitalio/agents-rules:stack/python-cli"],
             {
                 "kind": "rule",
+                "scope": "system",
                 "id": "vitalio/agents-rules:stack/python-cli",
                 "chain": [".context.bundle", top_ref],
             },
@@ -572,6 +574,7 @@ class TestBundle(AgentsBundleTestCase):
             rule_recs["vitalio/agents-rules:core/start"],
             {
                 "kind": "rule",
+                "scope": "system",
                 "id": "vitalio/agents-rules:core/start",
                 "chain": [
                     ".context.bundle",
@@ -606,7 +609,7 @@ class TestBundle(AgentsBundleTestCase):
         # Merged prompt with mixed chains emits chain=[], while shared non-empty chain emits shared chain
         _, mixed_frags = self._extract_fragments(body)
         mixed_prompt_meta = [m for m, _b in mixed_frags if m["kind"] == "prompt"][0]
-        self.assertEqual(mixed_prompt_meta, {"kind": "prompt", "chain": []})
+        self.assertEqual(mixed_prompt_meta, {"kind": "prompt", "scope": "user", "chain": []})
 
         shared_bundle = self.tmp / "shared_prompt.bundle"
         shared_bundle.write_text("prompt First\nprompt Second\n", encoding="utf-8")
@@ -615,7 +618,7 @@ class TestBundle(AgentsBundleTestCase):
         shared_body, _ = mod.build_bundle(work_dir=self.tmp)
         _, shared_frags = self._extract_fragments(shared_body)
         shared_prompt_meta = [m for m, _b in shared_frags if m["kind"] == "prompt"][0]
-        self.assertEqual(shared_prompt_meta, {"kind": "prompt", "chain": [".context.bundle", shared_ref]})
+        self.assertEqual(shared_prompt_meta, {"kind": "prompt", "scope": "user", "chain": [".context.bundle", shared_ref]})
 
     def test_json_fragment_markers_for_all_kinds(self):
         pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
@@ -684,6 +687,7 @@ class TestBundle(AgentsBundleTestCase):
             by_rule_id["vitalio/agents-rules:core/start"][0],
             {
                 "kind": "rule",
+                "scope": "system",
                 "id": "vitalio/agents-rules:core/start",
                 "chain": [".context.bundle", "vitalio/agents-rules:core"],
             },
@@ -694,6 +698,7 @@ class TestBundle(AgentsBundleTestCase):
             multi_meta,
             {
                 "kind": "rule",
+                "scope": "system",
                 "id": "vitalio/agents-rules:core/multiline",
                 "chain": [".context.bundle", sub_ref],
             },
@@ -735,16 +740,16 @@ class TestBundle(AgentsBundleTestCase):
         inc_frags = {meta["name"]: (meta, body) for meta, body in fragments if meta["kind"] == "file"}
         self.assertEqual(
             inc_frags["sub_doc.txt"][0],
-            {"kind": "file", "name": "sub_doc.txt", "chain": [".context.bundle", sub_ref]},
+            {"kind": "file", "scope": "user", "name": "sub_doc.txt", "chain": [".context.bundle", sub_ref]},
         )
         self.assertIn("sub doc line 1\nsub doc line 2", inc_frags["sub_doc.txt"][1])
         self.assertEqual(
             inc_frags["root_doc.txt"][0],
-            {"kind": "file", "name": "root_doc.txt", "chain": [".context.bundle"]},
+            {"kind": "file", "scope": "user", "name": "root_doc.txt", "chain": [".context.bundle"]},
         )
         self.assertEqual(
             inc_frags["cli_doc.txt"][0],
-            {"kind": "file", "name": "cli_doc.txt", "chain": []},
+            {"kind": "file", "scope": "user", "name": "cli_doc.txt", "chain": []},
         )
 
         # Verify prompt fragment
@@ -755,6 +760,7 @@ class TestBundle(AgentsBundleTestCase):
             p_meta,
             {
                 "kind": "prompt",
+                "scope": "user",
                 "chain": [],
             },
         )
@@ -961,6 +967,108 @@ class TestBundle(AgentsBundleTestCase):
         self.assertIn("warning: command exited 5: exit 5", r_e2e.stderr)
         self.assertIn("warning: command output truncated (2 lines, ~2 tokens omitted, exceeding max_lines=3)", r_e2e.stderr)
         self.assertIn("warning: command output truncated (2 lines, ~5 tokens omitted, exceeding max_tokens=5)", r_e2e.stderr)
+
+
+    def test_system_first_stream_ordering_and_agents_md_scope(self):
+        (self.tmp / "AGENTS.md").write_text("# Project Agents\nRule line 2\n", encoding="utf-8")
+        (self.tmp / "sys_ref.md").write_text("System reference doc\n", encoding="utf-8")
+        (self.tmp / "child_user.txt").write_text("Child user doc\n", encoding="utf-8")
+        (self.tmp / "root_user.txt").write_text("Root user doc\n", encoding="utf-8")
+        (self.tmp / "cli_user.txt").write_text("CLI user doc\n", encoding="utf-8")
+
+        child = self.tmp / "child_dyn.bundle"
+        child.write_text(
+            "rule vitalio/agents-rules:core/start\n"
+            "cmd printf child_dyn_status\n"
+            "file child_user.txt\n"
+            "prompt Child user prompt\n",
+            encoding="utf-8",
+        )
+        (self.tmp / ".context.bundle").write_text(
+            f"bundle {child.as_posix()}\n"
+            "file AGENTS.md\n"
+            "cmd(system) printf sys_arch_info\n"
+            "file(scope=system) sys_ref.md\n"
+            "prompt(system) System invariant reminder\n"
+            "cmd printf root_user_status\n"
+            "file root_user.txt\n"
+            "prompt Root user prompt\n",
+            encoding="utf-8",
+        )
+        self._trust()
+
+        # 1. Root whole-file AGENTS.md defaults to system and stays adjacent to Rules ahead of child cmd
+        r = self._run([str(SCRIPT), "AGENTS.md:1-1", "cli_user.txt", "-p", "CLI prompt"], cwd=str(self.tmp))
+        self._assert_ok(r)
+        _nonce, frags = self._extract_fragments(r.stdout)
+        scopes = [m["scope"] for m, _ in frags]
+        first_user_idx = scopes.index("user")
+        self.assertTrue(all(s == "system" for s in scopes[:first_user_idx]))
+        self.assertTrue(all(s == "user" for s in scopes[first_user_idx:]))
+        non_rules = [
+            (m["kind"], m["scope"], m.get("name") or "prompt")
+            for m, _ in frags
+            if m["kind"] != "rule"
+        ]
+        self.assertEqual(
+            non_rules,
+            [
+                ("file", "system", "AGENTS.md"),
+                ("cmd", "system", "printf sys_arch_info"),
+                ("file", "system", "sys_ref.md"),
+                ("prompt", "system", "prompt"),
+                ("cmd", "user", "printf child_dyn_status"),
+                ("file", "user", "child_user.txt"),
+                ("cmd", "user", "printf root_user_status"),
+                ("file", "user", "root_user.txt"),
+                ("file", "user", "cli_user.txt"),
+                ("prompt", "user", "prompt"),
+            ],
+        )
+
+        # Plain mode preserves identical system-first section ordering
+        r_plain = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp))
+        self._assert_ok(r_plain)
+        pos_rules = r_plain.stdout.index("===== Rules =====")
+        pos_agents = r_plain.stdout.index("===== $ cat AGENTS.md =====")
+        pos_sys_cmd = r_plain.stdout.index("===== $ printf sys_arch_info =====")
+        pos_child_cmd = r_plain.stdout.index("===== $ printf child_dyn_status =====")
+        self.assertLess(pos_rules, pos_agents)
+        self.assertLess(pos_agents, pos_sys_cmd)
+        self.assertLess(pos_sys_cmd, pos_child_cmd)
+
+        # 2. file(user) AGENTS.md overrides root default and places AGENTS.md in user partition after child cmd
+        (self.tmp / ".context.bundle").write_text(
+            f"bundle {child.as_posix()}\n"
+            "file(user) AGENTS.md\n",
+            encoding="utf-8",
+        )
+        self._trust()
+        r_usr = self._run([str(SCRIPT)], cwd=str(self.tmp))
+        self._assert_ok(r_usr)
+        _n2, usr_frags = self._extract_fragments(r_usr.stdout)
+        usr_non_rules = [
+            (m["kind"], m["scope"], m.get("name") or "prompt")
+            for m, _ in usr_frags
+            if m["kind"] != "rule"
+        ]
+        self.assertEqual(
+            usr_non_rules,
+            [
+                ("cmd", "user", "printf child_dyn_status"),
+                ("file", "user", "child_user.txt"),
+                ("file", "user", "AGENTS.md"),
+                ("prompt", "user", "prompt"),
+            ],
+        )
+
+        # 3. CLI FILE argument AGENTS.md without root file AGENTS.md defaults to user scope
+        (self.tmp / ".context.bundle").write_text("rule vitalio/agents-rules:core/ssot\n", encoding="utf-8")
+        r_cli_ag = self._run([str(SCRIPT), "AGENTS.md"], cwd=str(self.tmp))
+        self._assert_ok(r_cli_ag)
+        _n3, cli_ag_frags = self._extract_fragments(r_cli_ag.stdout)
+        ag_meta = next(m for m, _ in cli_ag_frags if m["kind"] == "file")
+        self.assertEqual(ag_meta, {"kind": "file", "scope": "user", "name": "AGENTS.md", "chain": []})
 
 
 if __name__ == "__main__":

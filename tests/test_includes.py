@@ -6,10 +6,10 @@ from tests.helpers import AgentsBundleTestCase
 
 
 class TestIncludes(AgentsBundleTestCase):
-    def _span(self, mod, key, start, end, chain=()):
+    def _span(self, mod, key, start, end, chain=(), scope="user"):
         lines = {n: f"l{n}" for n in range(start, end + 1)} if start is not None else {}
         whole = "whole" if start is None else None
-        return mod.IncludeSpan(key, "f.txt", start, end, lines, list(chain), whole_text=whole)
+        return mod.IncludeSpan(key, "f.txt", start, end, lines, list(chain), whole_text=whole, scope=scope)
 
     def test_slice_merge_and_whole_file_absorption(self):
         mod = self._load_bundle_module()
@@ -130,7 +130,7 @@ class TestIncludes(AgentsBundleTestCase):
         self.assertEqual(names, expected)
         self.assertEqual(
             next(r for r in records if r.get("name") == "big.txt:2-3"),
-            {"kind": "file", "name": "big.txt:2-3", "chain": [".context.bundle"]},
+            {"kind": "file", "scope": "user", "name": "big.txt:2-3", "chain": [".context.bundle"]},
         )
         for missing in ("nomatch/*.py", "big.txt:0-2", "big.txt:4-2"):
             self.assertIn(f"missing file: {missing}", warnings)
@@ -142,6 +142,62 @@ class TestIncludes(AgentsBundleTestCase):
         self.assertEqual(by_name["big.txt:5-5"], "===== $ sed -n '5,5p' big.txt =====\nline5")
         self.assertEqual(by_name["big.txt:9-20"], "===== $ sed -n '9,20p' big.txt =====\nline9\nline10")
         self.assertEqual(by_name["odd:1-2.txt"], "===== $ cat odd:1-2.txt =====\nwhole")
+
+
+    def test_span_scope_preservation_and_merge_promotion(self):
+        mod = self._load_bundle_module()
+        key = str((self.tmp / "AGENTS.md").resolve())
+        sys_from_frag = mod.span_from_fragment(
+            {"kind": "file", "scope": "system", "name": "AGENTS.md", "chain": [".context.bundle"]},
+            "===== $ cat AGENTS.md =====\n# Rules",
+            self.tmp,
+        )
+        self.assertEqual(sys_from_frag.key, key)
+        self.assertEqual(sys_from_frag.scope, "system")
+        self.assertEqual(mod.render_span(sys_from_frag)[0]["scope"], "system")
+
+        default_from_frag = mod.span_from_fragment(
+            {"kind": "file", "name": "AGENTS.md", "chain": []},
+            "===== $ cat AGENTS.md =====\n# Rules",
+            self.tmp,
+        )
+        self.assertEqual(default_from_frag.scope, "user")
+
+        for label, spans, expected_scopes in (
+            (
+                "system_whole_absorbs_user_slice",
+                [self._span(mod, "a", None, None, scope="system"), self._span(mod, "a", 2, 4, scope="user")],
+                ["system"],
+            ),
+            (
+                "later_system_whole_absorbs_earlier_user_slice",
+                [self._span(mod, "a", 2, 4, scope="user"), self._span(mod, "a", None, None, scope="system")],
+                ["system"],
+            ),
+            (
+                "earlier_user_whole_promoted_by_later_system_whole",
+                [self._span(mod, "a", None, None, scope="user"), self._span(mod, "a", None, None, scope="system")],
+                ["system"],
+            ),
+            (
+                "system_slice_promotes_absorbing_user_whole",
+                [self._span(mod, "a", 1, 3, scope="system"), self._span(mod, "a", None, None, scope="user")],
+                ["system"],
+            ),
+            (
+                "overlapping_slices_preserve_system",
+                [self._span(mod, "a", 1, 3, scope="user"), self._span(mod, "a", 3, 5, scope="system")],
+                ["system"],
+            ),
+            (
+                "disjoint_slices_keep_distinct_scopes",
+                [self._span(mod, "a", 1, 2, scope="system"), self._span(mod, "a", 6, 7, scope="user")],
+                ["system", "user"],
+            ),
+        ):
+            with self.subTest(case=label):
+                merged = mod.merge_spans(spans)
+                self.assertEqual([mod.render_span(s)[0]["scope"] for s in merged], expected_scopes)
 
 
 class TestCompiledAgentsMdSpans(AgentsBundleTestCase):

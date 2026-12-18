@@ -15,6 +15,8 @@ from src.header import (
     PROMPT_HEADER,
     PROTOCOL_VERSION,
     RULES_HEADER,
+    SCOPE_SYSTEM,
+    SCOPE_USER,
     SPEC_FILE_NAME,
     VAR_NAME_PATTERN,
 )
@@ -54,9 +56,9 @@ from src.includes import (
 )
 from src.upstream import (
     PipedInput,
-    group_fragments,
     meta_chain,
     parse_stdin_pipe,
+    resolve_fragment_scope,
     strip_section_header,
 )
 from src.trust import _run_spec_command, trust_spec_file
@@ -70,9 +72,9 @@ def default_spec_template(prog: str | None = None) -> str:
         "# Directives:",
         "#   bundle <owner>/<repo>[:<name>] [key=val ...]",
         "#   rule <owner>/<repo>[:<name...>] [key=val ...]",
-        "#   file <path|glob|slice...>  (or file $(<shell command>))",
-        "#   cmd[(k=v,...)] <shell command>",
-        "#   prompt <text>",
+        "#   file[(system|user)] <path|glob|slice...>  (or file[(user)] $(<shell command>))",
+        "#   cmd[(system|user, k=v,...)] <shell command>",
+        "#   prompt[(system|user)] <text>",
         "#   let <name>=<value>  (or let <name>=$(<shell command>); bundle-scoped)",
         "#   export <name...>  (promote to session scope and output preamble)",
         "#   header <Key>[:] <Value>  (root-only system or context header)",
@@ -330,17 +332,12 @@ def _assemble_bundle(
     rt_warnings: list[str] = runtime_state.get("warnings", [])  # type: ignore[assignment]
     warnings: list[str] = [*notes, *rt_warnings]
     pending_rules: list[tuple[str, str, str, list[str]]] = []
-    middle_items: list[tuple[str, object]] = []
-    spec_prompts: list[tuple[str, list[str]]] = []
+    raw_items: list[tuple[str, object]] = []
+    up_user_prompts: list[tuple[dict[str, object], str]] = []
+    spec_user_prompts: list[tuple[str, list[str]]] = []
     spec_exports: list[str] = []
     spec_mounts: list[str] = []
     spec_headers: dict[str, str] = {}
-    up_groups: dict[str, list[tuple[dict[str, object], str]]] = {
-        "rules": [],
-        "cmds": [],
-        "files": [],
-        "prompts": [],
-    }
     rule_vars = {
         **builtin_vars(wdir, piped=piped, spec_dir=spec_dir),
         **session_vars,
@@ -355,23 +352,36 @@ def _assemble_bundle(
 
     if upstream is not None:
         warnings.extend(upstream.warnings)
-        up_groups, unknown_kinds = group_fragments(upstream.fragments)
-        for unknown in unknown_kinds:
-            warnings.append(f"ignored upstream fragment of unknown kind: {unknown}")
-        for up_meta, up_body in up_groups["rules"]:
-            up_uid = str(up_meta.get("id") or "")
-            if not up_uid:
-                warnings.append("ignored upstream rule fragment without id")
+        for raw_up_meta, up_content in upstream.fragments:
+            u_kind = str(raw_up_meta.get("kind"))
+            if u_kind not in ("rule", "cmd", "file", "prompt"):
+                warnings.append(f"ignored upstream fragment of unknown kind: {u_kind}")
                 continue
-            if up_uid not in upstream_rule_bodies:
-                upstream_rule_bodies[up_uid] = up_body
-            up_rendered = normalize_rule_body(up_body, up_uid)
-            if up_rendered:
-                upstream_rule_entries.append((up_uid, f"# [upstream rule {up_uid}]", up_rendered, meta_chain(up_meta)))
-        for up_meta, up_content in up_groups["cmds"]:
-            middle_items.append(("up_cmd", (dict(up_meta), up_content)))
-        for up_meta, up_content in up_groups["files"]:
-            middle_items.append(("span", span_from_fragment(up_meta, up_content, wdir)))
+            up_meta = dict(raw_up_meta)
+            up_scope = resolve_fragment_scope(up_meta)
+            up_meta["scope"] = up_scope
+            if u_kind == "rule":
+                up_uid = str(up_meta.get("id") or "")
+                if not up_uid:
+                    warnings.append("ignored upstream rule fragment without id")
+                    continue
+                if up_uid not in upstream_rule_bodies:
+                    upstream_rule_bodies[up_uid] = up_content
+                up_rendered = normalize_rule_body(up_content, up_uid)
+                if up_rendered:
+                    upstream_rule_entries.append(
+                        (up_uid, f"# [upstream rule {up_uid}]", up_rendered, meta_chain(up_meta))
+                    )
+            elif u_kind == "cmd":
+                raw_items.append(("up_cmd", (up_meta, up_content)))
+            elif u_kind == "file":
+                raw_items.append(("span", span_from_fragment(up_meta, up_content, wdir)))
+            elif u_kind == "prompt":
+                stripped_p = strip_section_header(up_content, PROMPT_HEADER)
+                if up_scope == SCOPE_SYSTEM:
+                    raw_items.append(("sys_prompt", (up_meta, stripped_p)))
+                else:
+                    up_user_prompts.append((up_meta, stripped_p))
 
     for kind, val, _cond_expr, _entry_chain in entries:
         if kind == "export" and val not in spec_exports:
@@ -398,6 +408,8 @@ def _assemble_bundle(
     spec_rules: list[tuple[str, str, str, list[str]]] = []
     rule_invariance: dict[str, bool] = {}
     cmd_options_iter = iter(runtime_state.get("cmd_options", []))  # type: ignore[arg-type]
+    file_scopes_iter = iter(runtime_state.get("file_scopes", []))  # type: ignore[arg-type]
+    prompt_scopes_iter = iter(runtime_state.get("prompt_scopes", []))  # type: ignore[arg-type]
 
     for kind, val, cond_expr, entry_chain in entries:
         if kind == "directive":
@@ -427,10 +439,11 @@ def _assemble_bundle(
             )
         elif kind == "cmd":
             cmd_opts = next(cmd_options_iter, CmdOptions())
-            middle_items.append(("cmd", (val, list(entry_chain), cmd_opts)))
+            raw_items.append(("cmd", (val, list(entry_chain), cmd_opts)))
         elif kind in ("export", "workdir", "mount", "header"):
             pass
         elif kind == "file":
+            f_scope = next(file_scopes_iter, SCOPE_USER)
             clean = val.strip()
             if not clean:
                 continue
@@ -442,11 +455,20 @@ def _assemble_bundle(
                 bundle_label=ext_label,
             )
             for p, start, end in slices:
-                span_item = read_span(p, display_path(p, wdir), start, end, entry_chain)
+                span_item = read_span(p, display_path(p, wdir), start, end, entry_chain, scope=f_scope)
                 if span_item is not None:
-                    middle_items.append(("span", span_item))
+                    raw_items.append(("span", span_item))
         elif kind == "prompt":
-            spec_prompts.append((val, entry_chain))
+            p_scope = next(prompt_scopes_iter, SCOPE_USER)
+            if p_scope == SCOPE_SYSTEM:
+                sys_p_meta: dict[str, object] = {
+                    "kind": "prompt",
+                    "scope": SCOPE_SYSTEM,
+                    "chain": list(entry_chain),
+                }
+                raw_items.append(("sys_prompt", (sys_p_meta, val)))
+            else:
+                spec_user_prompts.append((val, list(entry_chain)))
 
     for extra in extra_files or []:
         clean = extra.strip()
@@ -457,9 +479,9 @@ def _assemble_bundle(
             warnings.append(f"missing file: {clean}")
             continue
         for p, start, end in slices:
-            span_item = read_span(p, display_path(p, wdir), start, end, [])
+            span_item = read_span(p, display_path(p, wdir), start, end, [], scope=SCOPE_USER)
             if span_item is not None:
-                middle_items.append(("span", span_item))
+                raw_items.append(("span", span_item))
 
     spec_rules = [
         r for r in spec_rules
@@ -507,48 +529,31 @@ def _assemble_bundle(
                     records.append(
                         {
                             "kind": "rule",
+                            "scope": SCOPE_SYSTEM,
                             "id": r_uid,
                             "chain": list(r_chain),
                         }
                     )
 
-    raw_spans: list[IncludeSpan] = [item[1] for item in middle_items if item[0] == "span"]  # type: ignore[misc]
+    raw_spans: list[IncludeSpan] = [item[1] for item in raw_items if item[0] == "span"]  # type: ignore[misc]
     merged_span_list = merge_spans(raw_spans)
     merged_by_id = {id(s): s for s in merged_span_list}
-    # Map each first-occurrence key/range position to the surviving merged span
     surviving_spans = list(merged_span_list)
     used_merged: set[int] = set()
 
-    for m_kind, m_payload in middle_items:
+    system_items: list[tuple[str, object]] = []
+    user_items: list[tuple[str, object]] = []
+    for m_kind, m_payload in raw_items:
         if m_kind == "up_cmd":
-            up_meta, up_content = m_payload  # type: ignore[misc]
-            wrapped_up = wrap_bundle_fragment(fragment_boundary, dict(up_meta), up_content)
-            section_blocks.append(f"{wrapped_up}\n")
-            if records is not None:
-                records.append(dict(up_meta))
+            up_meta, _up_content = m_payload  # type: ignore[misc]
+            target_items = system_items if up_meta.get("scope") == SCOPE_SYSTEM else user_items
+            target_items.append((m_kind, m_payload))
         elif m_kind == "cmd":
-            cmd_val, cmd_chain, cmd_opts = m_payload  # type: ignore[misc]
-            rc, out, elapsed_ms = _run_cmd(cmd_val, wdir)
-            if rc != 0:
-                warnings.append(f"command exited {rc}: {cmd_val}")
-            if cmd_opts.nonempty and rc == 0 and not out.strip():
-                continue
-            out, was_truncated, trunc_warn = _truncate_cmd_output(out, cmd_opts)
-            if trunc_warn is not None:
-                warnings.append(f"{trunc_warn}: {cmd_val}")
-            cmd_meta: dict[str, object] = {
-                "kind": "cmd",
-                "name": cmd_val,
-                "chain": list(cmd_chain),
-                "rc": rc,
-                "ms": elapsed_ms,
-            }
-            if was_truncated:
-                cmd_meta["truncated"] = True
-            wrapped_cmd = wrap_bundle_fragment(fragment_boundary, cmd_meta, f"===== $ {cmd_val} =====\n{out}")
-            section_blocks.append(f"{wrapped_cmd}\n")
-            if records is not None:
-                records.append(cmd_meta)
+            _cmd_val, _cmd_chain, cmd_opts = m_payload  # type: ignore[misc]
+            target_items = system_items if cmd_opts.scope == SCOPE_SYSTEM else user_items
+            target_items.append((m_kind, m_payload))
+        elif m_kind == "sys_prompt":
+            system_items.append((m_kind, m_payload))
         elif m_kind == "span":
             orig_span: IncludeSpan = m_payload  # type: ignore[assignment]
             chosen: IncludeSpan | None = None
@@ -570,17 +575,79 @@ def _assemble_bundle(
             if chosen is None:
                 continue
             used_merged.add(id(chosen))
-            inc_meta, inc_text = render_span(chosen)
-            wrapped_inc = wrap_bundle_fragment(fragment_boundary, inc_meta, inc_text)
-            section_blocks.append(f"{wrapped_inc}\n")
-            if records is not None:
-                records.append(inc_meta)
+            target_items = system_items if chosen.scope == SCOPE_SYSTEM else user_items
+            target_items.append(("merged_span", chosen))
 
-    all_prompt_items = [*spec_prompts]
+    def flush_prompt_run(run: list[tuple[dict[str, object], str]]) -> None:
+        if not run:
+            return
+        wrapped_run = [
+            wrap_bundle_fragment(fragment_boundary, meta, f"{PROMPT_HEADER}\n{body}" if idx == 0 else body)
+            for idx, (meta, body) in enumerate(run)
+        ]
+        section_blocks.append(("\n" if fragment_boundary else "\n\n").join(wrapped_run) + "\n")
+        if records is not None:
+            for meta, _body in run:
+                records.append(dict(meta))
+        run.clear()
+
+    def emit_partition(part_items: list[tuple[str, object]]) -> None:
+        pending_sys_prompts: list[tuple[dict[str, object], str]] = []
+        for p_kind, p_payload in part_items:
+            if p_kind == "sys_prompt":
+                sp_meta, sp_body = p_payload  # type: ignore[misc]
+                pending_sys_prompts.append((dict(sp_meta), sp_body))
+                continue
+            if p_kind == "up_cmd":
+                flush_prompt_run(pending_sys_prompts)
+                up_meta, up_content = p_payload  # type: ignore[misc]
+                wrapped_up = wrap_bundle_fragment(fragment_boundary, dict(up_meta), up_content)
+                section_blocks.append(f"{wrapped_up}\n")
+                if records is not None:
+                    records.append(dict(up_meta))
+            elif p_kind == "cmd":
+                cmd_val, cmd_chain, cmd_opts = p_payload  # type: ignore[misc]
+                rc, out, elapsed_ms = _run_cmd(cmd_val, wdir)
+                if rc != 0:
+                    warnings.append(f"command exited {rc}: {cmd_val}")
+                if cmd_opts.nonempty and rc == 0 and not out.strip():
+                    continue
+                flush_prompt_run(pending_sys_prompts)
+                out, was_truncated, trunc_warn = _truncate_cmd_output(out, cmd_opts)
+                if trunc_warn is not None:
+                    warnings.append(f"{trunc_warn}: {cmd_val}")
+                cmd_meta: dict[str, object] = {
+                    "kind": "cmd",
+                    "scope": cmd_opts.scope,
+                    "name": cmd_val,
+                    "chain": list(cmd_chain),
+                    "rc": rc,
+                    "ms": elapsed_ms,
+                }
+                if was_truncated:
+                    cmd_meta["truncated"] = True
+                wrapped_cmd = wrap_bundle_fragment(fragment_boundary, cmd_meta, f"===== $ {cmd_val} =====\n{out}")
+                section_blocks.append(f"{wrapped_cmd}\n")
+                if records is not None:
+                    records.append(cmd_meta)
+            elif p_kind == "merged_span":
+                flush_prompt_run(pending_sys_prompts)
+                chosen_span: IncludeSpan = p_payload  # type: ignore[assignment]
+                inc_meta, inc_text = render_span(chosen_span)
+                wrapped_inc = wrap_bundle_fragment(fragment_boundary, inc_meta, inc_text)
+                section_blocks.append(f"{wrapped_inc}\n")
+                if records is not None:
+                    records.append(inc_meta)
+        flush_prompt_run(pending_sys_prompts)
+
+    emit_partition(system_items)
+    emit_partition(user_items)
+
+    all_prompt_items = [*spec_user_prompts]
     if prompt_text and prompt_text.strip():
         all_prompt_items.append((prompt_text.strip(), []))
     prompt_frags: list[tuple[dict[str, object], str]] = [
-        (dict(m), strip_section_header(c, PROMPT_HEADER)) for m, c in up_groups["prompts"]
+        (dict(m), body) for m, body in up_user_prompts
     ]
     n_upstream_prompts = len(prompt_frags)
     if all_prompt_items:
@@ -588,6 +655,7 @@ def _assemble_bundle(
         shared_chain = list(first_chain) if all(p_chain == first_chain for _p_text, p_chain in all_prompt_items) else []
         prompt_meta: dict[str, object] = {
             "kind": "prompt",
+            "scope": SCOPE_USER,
             "chain": shared_chain,
         }
         prompt_frags.append((prompt_meta, "\n\n".join(text for text, _ in all_prompt_items)))
@@ -604,6 +672,7 @@ def _assemble_bundle(
                 records.append(
                     {
                         "kind": "prompt",
+                        "scope": SCOPE_USER,
                         "chain": list(p_chain),
                     }
                 )

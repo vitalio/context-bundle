@@ -1,4 +1,6 @@
-### 🎯 [NEXT] F55: Add system/user fragment scope markers, directive scope options, and system-first stream ordering
+### 🔎 [REVIEW] F55: Add system/user fragment scope markers, directive scope options, and system-first stream ordering
+
+> - **Note:** Added system/user fragment scope markers, directive scope options, and system-first stream ordering
 
 - Bump: `MINOR`
 - Add `"scope": "system" | "user"` to `context-bundle-protocol` v1 fragment markers (`<!-- bundle:<nonce>:part <json> -->`) and emit all `system`-scoped fragments ahead of `user`-scoped fragments across `src/header.py`, `src/bundle_spec.py`, `src/includes.py`, `src/upstream.py`, `src/bundle.py`, `docs/protocol.md`, `agents/bundle.md`, `README.md`, and `AGENTS.md`:

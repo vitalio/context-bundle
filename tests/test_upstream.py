@@ -151,9 +151,9 @@ class TestUpstream(AgentsBundleTestCase):
         self.assertEqual(
             [m for m, _ in prompts],
             [
-                {"kind": "prompt", "id": "F9", "name": "TODO.md:F9", "chain": ["vitalio/todo-md"]},
-                {"kind": "prompt", "name": "notes", "chain": ["vitalio/todo-md"]},
-                {"kind": "prompt", "chain": [".context.bundle"]},
+                {"kind": "prompt", "id": "F9", "name": "TODO.md:F9", "chain": ["vitalio/todo-md"], "scope": "user"},
+                {"kind": "prompt", "name": "notes", "chain": ["vitalio/todo-md"], "scope": "user"},
+                {"kind": "prompt", "scope": "user", "chain": [".context.bundle"]},
             ],
         )
         self.assertEqual(prompts[0][1], "===== Prompt =====\n# F9 title")
@@ -483,6 +483,88 @@ class TestUpstream(AgentsBundleTestCase):
                     f"malformed header line in protocol preamble on stdin: {bad_line}",
                     r_bad.stderr,
                 )
+
+
+    def test_upstream_fragment_scope_preservation_and_kind_fallbacks(self):
+        mod = self._load_bundle_module()
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "rule"}), "system")
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "rule", "scope": "user"}), "system")
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "file"}), "user")
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "file", "scope": "system"}), "system")
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "cmd", "scope": "system"}), "system")
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "cmd", "scope": "bogus"}), "user")
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "prompt", "scope": "system"}), "system")
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "prompt"}), "user")
+        grouped, unknown = mod.group_fragments(
+            [
+                ({"kind": "rule", "id": "pkg:r"}, "body"),
+                ({"kind": "cmd", "scope": "system", "name": "uname"}, "out"),
+                ({"kind": "file", "name": "a.py"}, "A"),
+            ]
+        )
+        self.assertEqual(unknown, [])
+        self.assertEqual(grouped["rules"][0][0]["scope"], "system")
+        self.assertEqual(grouped["cmds"][0][0]["scope"], "system")
+        self.assertEqual(grouped["files"][0][0]["scope"], "user")
+
+        (self.tmp / "AGENTS.md").write_text("# Root Agents\n", encoding="utf-8")
+        (self.tmp / "local_user.txt").write_text("local user file\n", encoding="utf-8")
+        (self.tmp / ".context.bundle").write_text(
+            "file AGENTS.md\n"
+            "file local_user.txt\n"
+            "cmd printf local_user_cmd\n"
+            "prompt Local user prompt\n",
+            encoding="utf-8",
+        )
+        self._trust()
+
+        up_frags = [
+            ({"kind": "rule", "id": "acme/pkg:r1", "chain": ["acme/pkg"]}, "- Upstream rule body."),
+            ({"kind": "cmd", "name": "echo up_default_cmd", "chain": ["up"], "rc": 0, "ms": 1}, "===== $ echo up_default_cmd =====\nup_def"),
+            ({"kind": "file", "scope": "system", "name": "up_sys.md", "chain": ["up"]}, "===== $ cat up_sys.md =====\nUP_SYS"),
+            ({"kind": "cmd", "scope": "system", "name": "echo up_sys_cmd", "chain": ["up"], "rc": 0, "ms": 2}, "===== $ echo up_sys_cmd =====\nup_sys"),
+            ({"kind": "prompt", "scope": "system", "id": "SP1", "chain": ["up"]}, "===== Prompt =====\nUpstream system prompt"),
+            ({"kind": "file", "name": "up_user.md", "chain": ["up"]}, "===== $ cat up_user.md =====\nUP_USER"),
+            ({"kind": "prompt", "id": "UP1", "chain": ["up"]}, "===== Prompt =====\nUpstream default user prompt"),
+        ]
+        piped = (
+            "Bundle-Protocol: 1\n"
+            "Bundle-Command: producer\n"
+            "Bundle-Name: acme/producer\n"
+            "Bundle-Boundary: scopenonce\n\n"
+            + "\n".join(
+                f"<!-- bundle:scopenonce:part {json.dumps(m)} -->\n{b}\n<!-- bundle:scopenonce:end -->"
+                for m, b in up_frags
+            )
+            + "\n"
+        )
+        r = self._run([str(SCRIPT)], cwd=str(self.tmp), input=piped)
+        self._assert_ok(r)
+        _nonce, out_frags = self._extract_fragments(r.stdout)
+        scopes = [m["scope"] for m, _ in out_frags]
+        first_user = scopes.index("user")
+        self.assertTrue(all(s == "system" for s in scopes[:first_user]))
+        self.assertTrue(all(s == "user" for s in scopes[first_user:]))
+        non_rule_order = [
+            (m["kind"], m["scope"], m.get("name") or m.get("id") or "local_prompt")
+            for m, _ in out_frags
+            if m["kind"] != "rule"
+        ]
+        self.assertEqual(
+            non_rule_order,
+            [
+                ("file", "system", "up_sys.md"),
+                ("cmd", "system", "echo up_sys_cmd"),
+                ("prompt", "system", "SP1"),
+                ("file", "system", "AGENTS.md"),
+                ("cmd", "user", "echo up_default_cmd"),
+                ("file", "user", "up_user.md"),
+                ("file", "user", "local_user.txt"),
+                ("cmd", "user", "printf local_user_cmd"),
+                ("prompt", "user", "UP1"),
+                ("prompt", "user", "local_prompt"),
+            ],
+        )
 
 
 if __name__ == "__main__":

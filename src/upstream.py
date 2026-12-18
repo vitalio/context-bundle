@@ -4,7 +4,7 @@ import json
 import re
 
 from src.core import prog_name
-from src.header import PROMPT_HEADER, RULES_HEADER, VAR_NAME_PATTERN
+from src.header import PROMPT_HEADER, RULES_HEADER, SCOPE_SYSTEM, SCOPE_USER, VALID_SCOPES, VAR_NAME_PATTERN
 
 
 _FRAGMENT_GROUPS = {
@@ -80,6 +80,17 @@ def extract_fragments(text: str, nonce: str) -> tuple[list[tuple[dict[str, objec
     return fragments, "\n".join(leftover).strip()
 
 
+def resolve_fragment_scope(meta: dict[str, object]) -> str:
+    """Resolve upstream fragment scope, preserving explicit system/user with kind fallback."""
+    kind = str(meta.get("kind") or "")
+    if kind == "rule":
+        return SCOPE_SYSTEM
+    raw = meta.get("scope")
+    if raw in VALID_SCOPES:
+        return str(raw)
+    return SCOPE_USER
+
+
 def group_fragments(
     fragments: list[tuple[dict[str, object], str]],
 ) -> tuple[dict[str, list[tuple[dict[str, object], str]]], list[str]]:
@@ -96,7 +107,9 @@ def group_fragments(
         if group is None:
             unknown.append(str(meta.get("kind")))
         else:
-            groups[group].append((meta, content))
+            norm_meta = dict(meta)
+            norm_meta["scope"] = resolve_fragment_scope(norm_meta)
+            groups[group].append((norm_meta, content))
     return groups, unknown
 
 

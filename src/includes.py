@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from src.header import AGENTS_MD_NAME
+from src.header import AGENTS_MD_NAME, SCOPE_SYSTEM, SCOPE_USER, VALID_SCOPES
 from src.core import prog_name
 from src.agents_md import compiled_line_range, strip_compiled_block
 
@@ -114,6 +114,7 @@ class IncludeSpan:
         lines: dict[int, str],
         chain: list[str],
         whole_text: str | None = None,
+        scope: str = SCOPE_USER,
     ) -> None:
         self.key = key
         self.disp = disp
@@ -122,10 +123,16 @@ class IncludeSpan:
         self.lines = lines
         self.chain = chain
         self.whole_text = whole_text
+        self.scope = scope if scope in VALID_SCOPES else SCOPE_USER
 
 
 def read_span(
-    path: Path, disp: str, start: int | None, end: int | None, chain: list[str]
+    path: Path,
+    disp: str,
+    start: int | None,
+    end: int | None,
+    chain: list[str],
+    scope: str = SCOPE_USER,
 ) -> IncludeSpan | None:
     """Read a whole file or a 1-based inclusive slice of it.
 
@@ -139,7 +146,7 @@ def read_span(
             text = strip_compiled_block(text, label=disp)
             if not text.strip():
                 return None
-        return IncludeSpan(str(path), disp, None, None, {}, list(chain), whole_text=text)
+        return IncludeSpan(str(path), disp, None, None, {}, list(chain), whole_text=text, scope=scope)
     text_lines = text.splitlines()
     picked = {
         n: text_lines[n - 1]
@@ -148,7 +155,7 @@ def read_span(
     }
     if block is not None and not picked:
         return None
-    return IncludeSpan(str(path), disp, start, end, picked, list(chain))
+    return IncludeSpan(str(path), disp, start, end, picked, list(chain), scope=scope)
 
 
 def _span_key(resolved: object, disp: str, wdir: Path) -> str:
@@ -160,6 +167,8 @@ def span_from_fragment(meta: dict[str, object], content: str, wdir: Path) -> Inc
     """Rebuild an include span from an upstream file fragment."""
     raw_chain = meta.get("chain")
     chain = [str(c) for c in raw_chain] if isinstance(raw_chain, list) else []
+    raw_scope = meta.get("scope")
+    scope = str(raw_scope) if raw_scope in VALID_SCOPES else SCOPE_USER
     name = str(meta.get("name") or "")
     head, _, body = content.partition("\n")
     resolved = meta.get("resolved_path")
@@ -167,12 +176,16 @@ def span_from_fragment(meta: dict[str, object], content: str, wdir: Path) -> Inc
     if m_slice:
         start, end, disp = int(m_slice.group(1)), int(m_slice.group(2)), m_slice.group(3)
         lines = {start + i: ln for i, ln in enumerate(body.split("\n"))} if body else {}
-        return IncludeSpan(_span_key(resolved, disp, wdir), disp, start, end, lines, chain)
+        return IncludeSpan(_span_key(resolved, disp, wdir), disp, start, end, lines, chain, scope=scope)
     m_cat = _HEAD_CAT_RE.match(head)
     if m_cat:
         disp = m_cat.group(1)
-        return IncludeSpan(_span_key(resolved, disp, wdir), disp, None, None, {}, chain, whole_text=body)
-    return IncludeSpan(f"upstream:{name or content}", name or head, None, None, {}, chain, whole_text=content)
+        return IncludeSpan(
+            _span_key(resolved, disp, wdir), disp, None, None, {}, chain, whole_text=body, scope=scope
+        )
+    return IncludeSpan(
+        f"upstream:{name or content}", name or head, None, None, {}, chain, whole_text=content, scope=scope
+    )
 
 
 def _absorb(base: IncludeSpan, other: IncludeSpan) -> None:
@@ -181,21 +194,29 @@ def _absorb(base: IncludeSpan, other: IncludeSpan) -> None:
     base.start = min(base.start, other.start)
     base.end = max(base.end, other.end)
     base.lines.update(other.lines)
+    if other.scope == SCOPE_SYSTEM:
+        base.scope = SCOPE_SYSTEM
 
 
 def merge_spans(spans: list[IncludeSpan]) -> list[IncludeSpan]:
     """Deduplicate spans by line coverage, keeping first-occurrence order.
 
     A whole-file span absorbs every slice of the same file; overlapping or
-    contained slices of one file are merged into a single slice.
+    contained slices of one file are merged into a single slice, preserving
+    'system' scope whenever any merged span is 'system'-scoped.
     """
     out: list[IncludeSpan] = []
     for s in spans:
         same = [o for o in out if o.key == s.key]
-        if any(o.whole_text is not None for o in same):
+        whole_existing = next((o for o in same if o.whole_text is not None), None)
+        if whole_existing is not None:
+            if s.scope == SCOPE_SYSTEM:
+                whole_existing.scope = SCOPE_SYSTEM
             continue
         if s.whole_text is not None:
             if same:
+                if any(o.scope == SCOPE_SYSTEM for o in same):
+                    s.scope = SCOPE_SYSTEM
                 s.chain = list(same[0].chain)
                 out[out.index(same[0])] = s
                 out = [o for o in out if o not in same[1:]]
@@ -223,5 +244,5 @@ def render_span(span: IncludeSpan) -> tuple[dict[str, object], str]:
         name = f"{span.disp}:{span.start}-{span.end}"
         heading = f"sed -n '{span.start},{span.end}p' {span.disp}"
         content = "\n".join(span.lines[n] for n in sorted(span.lines)).rstrip()
-    meta: dict[str, object] = {"kind": "file", "name": name, "chain": list(span.chain)}
+    meta: dict[str, object] = {"kind": "file", "scope": span.scope, "name": name, "chain": list(span.chain)}
     return meta, f"===== $ {heading} =====\n{content}"

@@ -40,17 +40,23 @@ def _extract_subshell_command(expr: str) -> str | None:
     return None
 
 
-def _split_cmd_directive_raw(raw_line: str) -> tuple[bool, str | None, str | None, str | None]:
+def _split_directive_options_raw(
+    raw_line: str,
+    keyword: str,
+    missing_arg_err: str,
+) -> tuple[bool, str | None, str | None, str | None]:
     stripped = raw_line.strip()
-    if stripped == "cmd":
+    kw_len = len(keyword)
+    if stripped == keyword:
         return True, None, "", None
-    if stripped.startswith("cmd") and len(stripped) > 3 and stripped[3].isspace():
-        return True, None, stripped[3:].strip(), None
-    if not stripped.startswith("cmd("):
+    if stripped.startswith(keyword) and len(stripped) > kw_len and stripped[kw_len].isspace():
+        return True, None, stripped[kw_len:].strip(), None
+    prefix = f"{keyword}("
+    if not stripped.startswith(prefix):
         return False, None, None, None
     brace_depth = 0
     close_idx = -1
-    idx = 4
+    idx = len(prefix)
     n = len(stripped)
     while idx < n:
         if stripped[idx : idx + 2] == "{{":
@@ -67,13 +73,17 @@ def _split_cmd_directive_raw(raw_line: str) -> tuple[bool, str | None, str | Non
         idx += 1
     if close_idx == -1:
         return True, None, None, "missing closing ')'"
-    opts_raw = stripped[4:close_idx]
+    opts_raw = stripped[len(prefix) : close_idx]
     after = stripped[close_idx + 1 :]
     if not after:
-        return True, opts_raw, None, "missing shell command after ')'"
+        return True, opts_raw, None, missing_arg_err
     if not after[0].isspace():
         return True, opts_raw, None, "expected whitespace after ')'"
     return True, opts_raw, after.strip(), None
+
+
+def _split_cmd_directive_raw(raw_line: str) -> tuple[bool, str | None, str | None, str | None]:
+    return _split_directive_options_raw(raw_line, "cmd", "missing shell command after ')'")
 
 
 def _extract_directive_shell_template(raw_line: str) -> tuple[str, str, str, str] | None:
@@ -96,15 +106,20 @@ def _extract_directive_shell_template(raw_line: str) -> tuple[str, str, str, str
                     f"let {k_clean}=$({cmd_str})",
                     f"command substitution '$({cmd_str})'",
                 )
-    elif stripped.startswith("file "):
-        cmd_str = _extract_subshell_command(stripped[5:])
-        if cmd_str:
-            return (
-                "file",
-                cmd_str,
-                f"file $({cmd_str})",
-                f"command substitution '$({cmd_str})'",
-            )
+    is_file, f_opts_raw, f_arg, f_err = _split_directive_options_raw(
+        stripped, "file", "missing file target after ')'"
+    )
+    if is_file:
+        if f_err is None and f_arg and (f_opts_raw is None or f_opts_raw.strip()):
+            cmd_str = _extract_subshell_command(f_arg)
+            if cmd_str:
+                return (
+                    "file",
+                    cmd_str,
+                    f"file $({cmd_str})",
+                    f"command substitution '$({cmd_str})'",
+                )
+        return None
     elif stripped == "header" or stripped.startswith("header "):
         rest = stripped[len("header") :].strip()
         if rest:

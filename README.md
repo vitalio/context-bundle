@@ -11,16 +11,18 @@ composes cleanly in Unix pipelines.
 ## Key Features
 
 - **Declarative `.bundle` directive language:** compose remote or local
-  `bundle` and `rule` specs, include `file` globs and `path:START-END` slices,
-  capture token-budgeted `cmd[(k=v, ...)]` outputs, append `prompt` text,
+  `bundle` and `rule` specs, include `file[(system|user)]` globs and
+  `path:START-END` slices, capture token-budgeted `cmd[(system|user, k=v, ...)]`
+  outputs, append `prompt[(system|user)]` text,
   manage `let` and `export`
   variables, configure root `header`, `workdir`, and `mount` directives, branch
   with `if`/`elif`/`else` (`|`, `and`/`or`, unary `<key>`/`!<key>`) and `.var`
   engine builtins, and verify shell and root header execution via unified
   `trusted.json` command-tree hashing.
 - **Composable Unix pipeline protocol:** emit structured `Bundle-*` and
-  exported `Key: Value` headers with 4-kind JSON fragment markers (`rule`,
-  `file`, `cmd`, `prompt`), chain upstream tools such as `todo` and downstream
+  exported `Key: Value` headers with `"scope": "system" | "user"` 4-kind
+  JSON fragment markers (`rule`, `file`, `cmd`, `prompt`) in system-first
+  stream order, chain upstream tools such as `todo` and downstream
   runners such as `run`, or switch to pure Markdown/text via `--plain`.
 - **Flexible CLI bundle loading & `-f` overlays (`-b` / `--bundle`):** load one
   or more remote, local, or URL bundles standalone (without `.context.bundle`)
@@ -186,8 +188,9 @@ the same declarative directive language (plus root-only `header`, `workdir`,
 and `mount` directives); blank lines and `#` comments are ignored, root
 `workdir` / `header bundle-workdir` and exported session variables resolve in a
 pre-pass (so `core` placed before a trailing `adapters/todo-md` bundle still
-sees `role`, `task`, and `title`), and `file` and `cmd` fragments assemble in
-exact top-down declaration order:
+sees `role`, `task`, and `title`), and output fragments assemble in
+system-first stream order (`system` fragments ahead of `user` fragments,
+preserving declaration order within each scope):
 
 - `bundle <owner>/<repo>[@<ref>][:<name|path>] [k=v ...]`
   (or a local path `./...`, `../...`, or `http(s)://` / `file://` URL) includes
@@ -205,25 +208,36 @@ exact top-down declaration order:
   space-separated `<pkg>:<name1> <name2>` sharing `<pkg>`, `<name>.md`,
   `<dir>/SKILL.md`, or an explicit package-relative path, stripping leading
   `# Description:` or YAML `--- ... ---` frontmatter).
-- `file <path|glob|slice...>` includes space-separated repository files, globs
-  (`*`, `?`, `[`, and recursive `**`; matches are sorted and `.git` and
-  `__pycache__` are skipped), 1-based inclusive line-range slices
-  `path:START-END` or `path:LINE`, or `$(<cmd>)` output. All `file` directives
-  in root `.context.bundle` and nested bundles are restricted to the target
-  `Workdir` boundary (`.workdir`), rejecting paths, globs, or symlinks that
-  resolve outside the repository while keeping explicit CLI file arguments
+- `file[(system|user | scope=system|user)] <path|glob|slice...>` includes
+  space-separated repository files, globs (`*`, `?`, `[`, and recursive `**`;
+  matches are sorted and `.git` and `__pycache__` are skipped), 1-based
+  inclusive line-range slices `path:START-END` or `path:LINE`, or
+  `$(<cmd>)` output. Optional parenthesized `(system)` / `(user)` or
+  `(scope=system)` / `(scope=user)` attaches directly to `file` before
+  whitespace (failing fast with exit status `2` on invalid `scope` values,
+  malformed option lists, or `system` scope on dynamic
+  `file $(...)` command substitutions). Root-spec whole-file `file AGENTS.md`
+  (`AGENTS.md` in `.workdir`, without line slices) defaults to
+  `"scope": "system"` unless overridden via `file(user) AGENTS.md` /
+  `file(scope=user) AGENTS.md`; all other `file` directives and all CLI `FILE`
+  arguments default to `"scope": "user"`. All `file` directives in root
+  `.context.bundle` and nested bundles are restricted to the target `Workdir`
+  boundary (`.workdir`), rejecting paths, globs, or symlinks that resolve
+  outside the repository while keeping explicit CLI file arguments
   (`context /path/to/file`) unrestricted. An argument naming an existing file
   is always included whole; a slice is emitted as a
   `===== $ sed -n 'START,ENDp' <path> =====` section with fragment name
   `<path>:START-END`, and overlapping or whole-file spans are merged at first
-  occurrence. Empty `file` after variable expansion (such as
+  occurrence (preserving `"system"` scope when a `"system"` span absorbs
+  overlapping slices). Empty `file` after variable expansion (such as
   `file {{extra_files}}` when unset) is a no-op.
-- `cmd[(k=v, ...)] <shell command>` runs a command in `Workdir` and includes
-  its `stdout`. Optional parenthesized `k=v` parameters attach directly to the
-  `cmd` keyword before whitespace (accepting comma- and/or whitespace-separated
-  `k=v` pairs after `{{var}}` / `{{var:default}}` interpolation; unknown keys,
-  malformed `cmd(...)` syntax, or invalid values fail fast with exit status
-  `2`):
+- `cmd[(system|user | scope=system|user, k=v, ...)] <shell command>` runs a
+  command in `Workdir` and includes its `stdout`. Optional parenthesized
+  options attach directly to the `cmd` keyword before whitespace (accepting
+  comma- and/or whitespace-separated options after `{{var}}` /
+  `{{var:default}}` interpolation; unknown keys, malformed `cmd(...)` syntax,
+  or invalid values fail fast with exit status `2`):
+  - `system|user` or `scope=system|user`: fragment scope (default `user`).
   - `max_tokens=<N>`: non-negative integer token budget (default `16000`; `0`
     disables token truncation).
   - `max_lines=<N>`: non-negative integer line budget (default `0` =
@@ -247,7 +261,10 @@ exact top-down declaration order:
   `context --trust`, `context --init`, or interactive `/dev/tty` `[y/N]`
   confirmation displaying the pending shell commands (failing closed in
   non-interactive runs while keeping untrusted specs strictly declarative).
-- `prompt <text>` appends text to the Prompt section.
+- `prompt[(system|user | scope=system|user)] <text>` appends text to a Prompt
+  fragment (default `"scope": "user"`, failing fast with exit status `2` on
+  invalid `scope` values or malformed option lists; CLI `-p` / `--prompt`
+  arguments always use `"scope": "user"`).
 - `let <name>=<value>` or `let <name>=$(<cmd>)` sets or rebinds a lexically
   scoped bundle-local variable. `inherited_vars` are frozen on entry to each
   bundle (variables supplied by CLI, `CONTEXT_BUNDLE_VARS`, upstream pipe, a
@@ -351,9 +368,10 @@ Design rationale: [docs/adr/0001-compiled-agents-md.md](docs/adr/0001-compiled-a
 ## Bundle Output Protocol & Piped Input
 
 `context` outputs a `Key: Value` header block separated by a blank line from
-the assembled body sections (`===== Rules =====`,
-`===== $ cat <file> =====` / `===== $ <cmd> =====` in declaration order, and
-`===== Prompt =====`):
+the assembled body sections in system-first stream order (`===== Rules =====`
+followed by `system`-scoped `file`, `cmd`, and `prompt` fragments in
+declaration order, then `user`-scoped `cmd` and `file` fragments in
+declaration order followed by `user`-scoped `===== Prompt =====` fragments):
 
 - **Three-tier preamble headers:** By default, the header block emits:
   1. **Transport headers:** `Bundle-Command`, `Bundle-Name: vitalio/context-bundle`,
@@ -373,17 +391,20 @@ the assembled body sections (`===== Rules =====`,
   markers keyed by the run nonce:
 
   ```text
-  <!-- bundle:<nonce>:part {"kind": "cmd", "name": "git status -sb", "chain": [], "rc": 0, "ms": 8} -->
+  <!-- bundle:<nonce>:part {"kind": "cmd", "scope": "user", "name": "git status -sb", "chain": [], "rc": 0, "ms": 8} -->
   ===== $ git status -sb =====
   ## main...origin/main
   <!-- bundle:<nonce>:end -->
   ```
 
   Marker payloads use the 4 canonical `kind` values (`rule`, `file`, `cmd`,
-  `prompt`), `id` (for `rule`) or `name` (for `file` and `cmd`), `chain` (`[]`
-  for root directives and CLI inputs, or ordered inclusion path of bundle
-  specifiers), and `rc` / `ms` (plus optional `"truncated": true` when output
-  was truncated, for `cmd`).
+  `prompt`), `"scope": "system" | "user"` (`rule` is always `"system"`; root
+  whole-file `file AGENTS.md` defaults to `"system"`, and all other `file`,
+  `cmd`, and `prompt` fragments default to `"user"` unless overridden),
+  `id` (for `rule`) or `name` (for `file` and `cmd`), `chain` (`[]` for root
+  directives and CLI inputs, or ordered inclusion path of bundle specifiers),
+  and `rc` / `ms` (plus optional `"truncated": true` when output was
+  truncated, for `cmd`).
 - **Plain output (`--plain`):** Pass `--plain` or set `CONTEXT_BUNDLE_PLAIN=1`
   to omit transport and root system `Bundle-*` headers and JSON fragment
   markers when plain Markdown/text output is requested.
@@ -416,8 +437,11 @@ the assembled body sections (`===== Rules =====`,
   `<upstream> | <this command>`. `rule` fragments are merged and deduplicated
   by `id`; `file` fragments are merged with bundle and CLI files at first
   occurrence (where a whole-file span absorbs any slice of the same file and
-  overlapping slices become one slice); `prompt` fragments are re-wrapped with
-  the new boundary inside the Prompt section with their metadata preserved.
+  overlapping slices become one slice, preserving `"system"` scope whenever a
+  `"system"` span participates); `prompt` fragments are re-wrapped with the
+  new boundary with their metadata preserved; and explicit incoming
+  `"scope": "system" | "user"` metadata is preserved (falling back to
+  `"system"` for `rule` and `"user"` for `file`, `cmd`, and `prompt`).
 - **Chain provenance:** Fragments from `.context.bundle`
   (and nested bundles) carry `chain` starting with the root spec filename;
   piped upstream fragments keep their own chain, and CLI file and `-p`

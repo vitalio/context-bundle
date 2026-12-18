@@ -94,9 +94,9 @@ class TestCLI(AgentsBundleTestCase):
             "Bundle Directives:",
             "bundle <target> [k=v ...]",
             "rule <target...> [k=v ...]",
-            "file <path|glob|slice> | $(cmd)",
-            "cmd[(k=v,...)] <shell command>",
-            "prompt <text>",
+            "file[(scope)] <path...> | $(cmd)",
+            "cmd[(opts)] <shell command>",
+            "prompt[(scope)] <text>",
             "let <name>=<val> | $(<cmd>)",
             "export <name...>",
             "header <Key>[:] <Value>",
@@ -112,6 +112,8 @@ class TestCLI(AgentsBundleTestCase):
         self.assertIn("Bundle-Workdir: <path>", flat_help)
         self.assertIn("root Bundle-* headers (via 'header')", flat_help)
         self.assertIn("max_tokens=16000, max_lines=0, nonempty=0|1", flat_help)
+        self.assertIn("scope=system|user", flat_help)
+        self.assertIn("system-scoped fragments ahead of user-scoped fragments", flat_help)
         self.assertIn("optional truncated", flat_help)
         self.assertNotIn("vitalio/agents-rules", rh.stdout)
         self.assertNotIn("--check-update", rh.stdout)
@@ -559,6 +561,10 @@ class TestCLI(AgentsBundleTestCase):
             ("cmd(nonempty=yes) printf ok\n", "invalid nonempty value 'yes'"),
             ("cmd() printf ok\n", "empty options"),
             ("cmd(max_lines=2\n", "missing closing ')'"),
+            ("cmd(scope=invalid) printf ok\n", "invalid scope value 'invalid'"),
+            ("file(scope=invalid) AGENTS.md\n", "invalid scope value 'invalid'"),
+            ("file(system) $(printf a.txt)\n", "cannot use 'system' scope on dynamic 'file $(...)'"),
+            ("prompt(invalid) hello\n", "invalid prompt(...) scope option 'invalid'"),
         ):
             with self.subTest(bad_line=bad_line.strip()):
                 spec.write_text(bad_line, encoding="utf-8")

@@ -34,6 +34,9 @@ EMBEDDED_RULE_ID = "vitalio/context-bundle:context"
 EMBEDDED_RULE_BUNDLE = ""
 EMBEDDED_BUNDLE_RULE_NAME = "bundle"
 PROTOCOL_VERSION = "1"
+SCOPE_SYSTEM = "system"
+SCOPE_USER = "user"
+VALID_SCOPES = (SCOPE_SYSTEM, SCOPE_USER)
 DEFAULT_MAX_CMD_TOKENS = 16000
 RULES_HEADER = "===== Rules ====="
 PROMPT_HEADER = "===== Prompt ====="
@@ -145,16 +148,22 @@ HELP_SECTIONS = (
                 "Include one or more rules (<pkg>[:<r1>,<r2> ...], ./path, or URL)",
             ),
             (
-                "file <path|glob|slice> | $(cmd)",
+                "file[(scope)] <path...> | $(cmd)",
                 "Include repo files, globs (*, ?, [, **), path:START-END slices, or $(<cmd>) "
-                "(confined to .workdir; requires --trust for $(...))",
+                "(options: system|user or scope=system|user; root whole AGENTS.md defaults "
+                "to system, else user; $(...) rejects system and requires --trust)",
             ),
             (
-                "cmd[(k=v,...)] <shell command>",
+                "cmd[(opts)] <shell command>",
                 "Run a shell command in .workdir and capture stdout (options: "
+                "system|user or scope=system|user [default: user], "
                 "max_tokens=16000, max_lines=0, nonempty=0|1; requires --trust)",
             ),
-            ("prompt <text>", "Append text to the Prompt section"),
+            (
+                "prompt[(scope)] <text>",
+                "Append text to a Prompt fragment (options: system|user or "
+                "scope=system|user; default: user)",
+            ),
             (
                 "let <name>=<val> | $(<cmd>)",
                 "Set or rebind a bundle-local variable (caller/inherited_vars take precedence; "
@@ -196,10 +205,10 @@ HELP_SECTIONS = (
             ),
             (
                 "Fragment markers",
-                "Wraps rules, files, commands, and prompts in "
+                "Emits system-scoped fragments ahead of user-scoped fragments, wrapped in "
                 "<!-- bundle:<nonce>:part <json> --> and <!-- bundle:<nonce>:end --> "
-                "(kinds: rule, file, cmd, prompt; fields: kind, id/name, chain, rc, ms, "
-                "optional truncated)",
+                "(kinds: rule, file, cmd, prompt; fields: kind, scope=system|user, id/name, "
+                "chain, rc, ms, optional truncated)",
             ),
             (
                 "Plain mode",

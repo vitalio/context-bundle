@@ -20,7 +20,14 @@ rules are loaded via `.context.bundle`.
   only). Collected rules are
   partitioned into Layer 1 (session- and role-invariant rules plus the embedded
   `vitalio/context-bundle:context` rule) ahead of Layer 2 (role- and
-  session-conditional rules) to maximize prompt-cache prefix reuse.
+  session-conditional rules), and the assembled body emits all `system`-scoped
+  fragments (`===== Rules =====` followed by `system` `file`, `cmd`, and
+  `prompt` fragments in declaration order — with root whole-file
+  `file AGENTS.md` defaulting to `system` unless `file(user)` /
+  `file(scope=user)` is set, and dynamic `file` command substitutions rejecting
+  `system`) ahead of `user`-scoped `cmd`, `file`, and `===== Prompt =====`
+  fragments so child-bundle commands never split `===== Rules =====` from
+  `AGENTS.md`.
 - Embedded rule boundary (`agents/context.md` vs `agents/bundle.md`): Keep the
   always-injected Layer-1 rule (`agents/context.md`, `EMBEDDED_RULE_CONTEXT`,
   emitted as `vitalio/context-bundle:context`) strictly scoped to in-session
@@ -64,8 +71,9 @@ rules are loaded via `.context.bundle`.
   `Bundle-Mount`/`Bundle-Pre-Run`/`Bundle-Post-Run`, and Context `Key: Value`
   headers; single-line `<Key>: <Value>` preamble grammar without `\r`/`\n`/`\0`
   and fail-fast preamble validation; unconditional `<owner>.<repo>.<key>` /
-  `<repo>.<key>` producer header namespacing on piped `stdin`; and 4-kind JSON
-  fragment markers) without CLI flags, environment variables, or `.bundle`
+  `<repo>.<key>` producer header namespacing on piped `stdin`; 4-kind JSON
+  fragment markers carrying `"scope": "system" | "user"`; and system-first
+  stream ordering) without CLI flags, environment variables, or `.bundle`
   directive syntax, which are documented in `README.md`, `context -h`, and
   `agents/bundle.md`; never hardcode `run-block` or `todo-md` internals.
 

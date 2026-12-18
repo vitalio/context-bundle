@@ -547,6 +547,10 @@ class TestTrust(AgentsBundleTestCase):
             ("file", "git diff --name-only", "file " + "$" + "(git diff --name-only)", "command substitution '" + "$" + "(git diff --name-only)'"),
         )
         self.assertEqual(
+            mod._extract_directive_shell_template("file(user) " + "$" + "( git diff --name-only )"),
+            ("file", "git diff --name-only", "file " + "$" + "(git diff --name-only)", "command substitution '" + "$" + "(git diff --name-only)'"),
+        )
+        self.assertEqual(
             mod._extract_directive_shell_template("header Bundle-Pre-Run: make check"),
             ("header", "Bundle-Pre-Run: make check", "header Bundle-Pre-Run: make check", "'header Bundle-Pre-Run: make check'"),
         )

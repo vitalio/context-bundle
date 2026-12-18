@@ -24,12 +24,18 @@ A protocol stream on `stdout` / `stdin` consists of:
      blank line (`\n\n`), or if any preamble line contains `\r` or `\0`, the
      consumer fails fast with a non-zero exit status and a clear diagnostic on
      `stderr` (`malformed header line in protocol preamble on stdin: ...`).
-2. **Body sections:** Assembled content divided into:
-   - `===== Rules =====` — deduplicated and stratified rule fragments.
-   - `===== $ <command> =====` — file spans (`cat <file>` or
-     `sed -n 'START,ENDp' <file>`) and shell command outputs in declaration
-     order.
-   - `===== Prompt =====` — prompt fragments and task descriptions.
+2. **Body sections (system-first stream ordering):** Every body fragment
+   carries `"scope": "system" | "user"`, and the assembled stream strictly
+   emits all `"system"`-scoped fragments ahead of all `"user"`-scoped
+   fragments:
+   - **`"system"` partition:** `===== Rules =====` (deduplicated and
+     stratified rule fragments, always `"scope": "system"`), followed by any
+     `"scope": "system"` `file` spans (`cat <file>` or
+     `sed -n 'START,ENDp' <file>`), `cmd` outputs (`===== $ <command> =====`),
+     and `prompt` sections (`===== Prompt =====`) in declaration order.
+   - **`"user"` partition:** `"scope": "user"` `cmd` outputs and `file` spans
+     in declaration order, followed by `"scope": "user"` `===== Prompt =====`
+     fragments and task descriptions.
 
 ## 2. Three-Tier Header Taxonomy & `Bundle-*` System Headers
 
@@ -90,31 +96,39 @@ Every emitted fragment in a protocol stream body is wrapped in single-line HTML
 comment markers keyed by `Bundle-Boundary: <nonce>`:
 
 ```text
-<!-- bundle:<nonce>:part {"kind": "cmd", "name": "git status -sb", "chain": [".context.bundle"], "rc": 0, "ms": 8} -->
+<!-- bundle:<nonce>:part {"kind": "cmd", "scope": "user", "name": "git status -sb", "chain": [".context.bundle"], "rc": 0, "ms": 8} -->
 ===== $ git status -sb =====
 ## main...origin/main
 <!-- bundle:<nonce>:end -->
 ```
 
-The JSON metadata object uses four canonical `kind` values:
+Every fragment JSON metadata object carries `"scope": "system" | "user"` and
+one of four canonical `kind` values:
 
-1. `rule` — `{"kind": "rule", "id": "<pkg>:<rule>", "chain": [...]}`
-   - Deduplicated by canonical `id` and stratified into Layer 1 (session- and
-     role-invariant rules followed by `vitalio/context-bundle:context`) and
-     Layer 2 (session- or role-conditional rules and unreferenced upstream
-     rules).
-2. `file` — `{"kind": "file", "name": "<path>[:<start>-<end>]", "chain": [...]}`
+1. `rule` — `{"kind": "rule", "scope": "system", "id": "<pkg>:<rule>", "chain": [...]}`
+   - Always `"scope": "system"`. Deduplicated by canonical `id` and stratified
+     into Layer 1 (session- and role-invariant rules followed by
+     `vitalio/context-bundle:context`) and Layer 2 (session- or
+     role-conditional rules and unreferenced upstream rules).
+2. `file` — `{"kind": "file", "scope": "system" | "user", "name": "<path>[:<start>-<end>]", "chain": [...]}`
    - Whole-file spans (`===== $ cat <path> =====`) and 1-based inclusive line
      slices (`===== $ sed -n '<start>,<end>p' <path> =====`) are merged by
-     line coverage at first occurrence across piped upstream fragments, bundle
-     file spans, and file arguments (a whole-file span absorbs slices of the
-     same file, and overlapping or adjacent slices coalesce into a single
-     slice).
-3. `cmd` — `{"kind": "cmd", "name": "<shell_cmd>", "chain": [...], "rc": 0, "ms": 12}`
+     line coverage at first occurrence across piped upstream fragments and
+     local file spans (a whole-file span absorbs slices of the same file,
+     overlapping slices coalesce into a single slice, and `"system"` scope is
+     preserved whenever any participating span in a merge is
+     `"system"`-scoped).
+3. `cmd` — `{"kind": "cmd", "scope": "system" | "user", "name": "<shell_cmd>", "chain": [...], "rc": 0, "ms": 12}`
    - Captures command output (`===== $ <shell_cmd> =====`), exit code `rc`,
      elapsed wall time `ms`, and optional `"truncated": true` when `stdout` was
      truncated.
-4. `prompt` — `{"kind": "prompt", "chain": [...], ...}`
-   - Preserves upstream prompt fragment metadata (`id`, `name`, `chain`) and
-     places the `===== Prompt =====` heading at the start of the first prompt
-     fragment.
+4. `prompt` — `{"kind": "prompt", "scope": "system" | "user", "chain": [...], ...}`
+   - Preserves upstream prompt fragment metadata (`id`, `name`, `chain`,
+     `scope`) and places the `===== Prompt =====` heading at the start of each
+     contiguous prompt run.
+
+When unpacking an incoming `Bundle-Protocol: 1` stream on piped `stdin`,
+explicit `"scope": "system"` or `"scope": "user"` metadata on incoming
+fragments is preserved (`rule` fragments always resolve to `"system"`);
+incoming fragments that omit `"scope"` fall back to `"system"` for
+`kind == "rule"` and `"user"` for `file`, `cmd`, and `prompt`.

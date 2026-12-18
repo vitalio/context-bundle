@@ -953,5 +953,130 @@ class TestBundleSpec(AgentsBundleTestCase):
             self.assertIn("invalid max_tokens value '10)'", err_buf.getvalue())
 
 
+    def test_directive_scope_options_defaults_and_validation(self):
+        spec_mod = importlib.import_module("src.bundle_spec")
+        trust_mod = importlib.import_module("src.trust")
+        (self.tmp / "AGENTS.md").write_text("# Root Agents\nLine 2\n", encoding="utf-8")
+        (self.tmp / "README.md").write_text("# Readme\n", encoding="utf-8")
+        sub_dir = self.tmp / "sub"
+        sub_dir.mkdir()
+        (sub_dir / "AGENTS.md").write_text("# Sub Agents\n", encoding="utf-8")
+        child = self.tmp / "child_scope.bundle"
+        child.write_text(
+            "file AGENTS.md\n"
+            "file(system) README.md\n"
+            "cmd(system) printf child_sys\n"
+            "prompt(scope=system) Child sys prompt\n",
+            encoding="utf-8",
+        )
+        spec_file = self.tmp / ".context.bundle"
+        spec_file.write_text(
+            "let sc_sys=system\n"
+            "let sc_usr=user\n"
+            "file AGENTS.md\n"
+            "file ./AGENTS.md\n"
+            "file(user) AGENTS.md\n"
+            "file(scope=user) AGENTS.md\n"
+            "file AGENTS.md:1-1\n"
+            "file sub/AGENTS.md\n"
+            "file *.md\n"
+            "file(system) sub/AGENTS.md\n"
+            "file(scope={{sc_sys}}) README.md\n"
+            "file $(printf AGENTS.md)\n"
+            "file({{sc_usr}}) $(printf README.md)\n"
+            "cmd(system, max_tokens=120) printf root_sys\n"
+            "cmd(max_lines=5 scope={{sc_sys}} nonempty=1) printf root_sys_kv\n"
+            "cmd(user) printf root_usr\n"
+            "prompt Default user prompt\n"
+            "prompt(system) Explicit sys prompt\n"
+            "prompt(scope={{sc_usr}}) Explicit user prompt\n"
+            f"bundle {child.as_posix()}\n",
+            encoding="utf-8",
+        )
+        trust_mod.trust_spec_file(spec_file)
+        rt: dict[str, object] = {}
+        entries = spec_mod.parse_spec(
+            spec_file.read_text(encoding="utf-8"),
+            work_dir=self.tmp,
+            root_spec_file=spec_file,
+            runtime_state=rt,
+        )
+        file_pairs = list(zip([v for k, v, _c, _ch in entries if k == "file"], rt["file_scopes"]))
+        self.assertEqual(
+            file_pairs,
+            [
+                ("AGENTS.md", "system"),
+                ("./AGENTS.md", "system"),
+                ("AGENTS.md", "user"),
+                ("AGENTS.md", "user"),
+                ("AGENTS.md:1-1", "user"),
+                ("sub/AGENTS.md", "user"),
+                ("*.md", "user"),
+                ("sub/AGENTS.md", "system"),
+                ("README.md", "system"),
+                ("AGENTS.md", "user"),
+                ("README.md", "user"),
+                ("AGENTS.md", "user"),
+                ("README.md", "system"),
+            ],
+        )
+        self.assertEqual(
+            rt["cmd_options"],
+            [
+                spec_mod.CmdOptions(max_tokens=120, max_lines=0, nonempty=False, scope="system"),
+                spec_mod.CmdOptions(max_tokens=16000, max_lines=5, nonempty=True, scope="system"),
+                spec_mod.CmdOptions(max_tokens=16000, max_lines=0, nonempty=False, scope="user"),
+                spec_mod.CmdOptions(max_tokens=16000, max_lines=0, nonempty=False, scope="system"),
+            ],
+        )
+        prompt_pairs = list(zip([v for k, v, _c, _ch in entries if k == "prompt"], rt["prompt_scopes"]))
+        self.assertEqual(
+            prompt_pairs,
+            [
+                ("Default user prompt", "user"),
+                ("Explicit sys prompt", "system"),
+                ("Explicit user prompt", "user"),
+                ("Child sys prompt", "system"),
+            ],
+        )
+
+        bad_scope_specs = (
+            ("file() AGENTS.md", "empty options"),
+            ("file(   ) AGENTS.md", "empty options"),
+            ("file(system,) AGENTS.md", "empty option around ','"),
+            ("file(admin) AGENTS.md", "invalid file(...) scope option 'admin'"),
+            ("file(scope=admin) AGENTS.md", "invalid scope value 'admin'"),
+            ("file(scope=) AGENTS.md", "invalid scope value ''"),
+            ("file(max_tokens=10) AGENTS.md", "unknown file(...) option 'max_tokens'"),
+            ("file(system, user) AGENTS.md", "duplicate scope option"),
+            ("file(system, scope=system) AGENTS.md", "duplicate scope option"),
+            ("file(system AGENTS.md", "missing closing ')'"),
+            ("file(system)AGENTS.md", "expected whitespace after ')'"),
+            ("file(system)", "missing file target after ')'"),
+            ("file(system) $(git diff --name-only)", "cannot use 'system' scope on dynamic 'file $(...)'"),
+            ("file(scope=system) $(printf README.md)", "cannot use 'system' scope on dynamic 'file $(...)'"),
+            ("let s=system\nfile({{s}}) $(printf README.md)", "cannot use 'system' scope on dynamic 'file $(...)'"),
+            ("cmd(scope=admin) echo hi", "invalid scope value 'admin'"),
+            ("cmd(scope=) echo hi", "invalid scope value ''"),
+            ("cmd(system, user) echo hi", "duplicate scope option"),
+            ("cmd(scope=user, system) echo hi", "duplicate scope option"),
+            ("prompt() hi", "empty options"),
+            ("prompt(admin) hi", "invalid prompt(...) scope option 'admin'"),
+            ("prompt(scope=admin) hi", "invalid scope value 'admin'"),
+            ("prompt(nonempty=1) hi", "unknown prompt(...) option 'nonempty'"),
+            ("prompt(user, system) hi", "duplicate scope option"),
+            ("prompt(system hi", "missing closing ')'"),
+            ("prompt(system)hi", "expected whitespace after ')'"),
+            ("prompt(system)", "missing prompt text after ')'"),
+        )
+        for bad_spec, expected_diag in bad_scope_specs:
+            with self.subTest(bad_spec=bad_spec):
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf), self.assertRaises(SystemExit) as cm:
+                    spec_mod.parse_spec(bad_spec + "\n", work_dir=self.tmp)
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn(expected_diag, err_buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
