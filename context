@@ -3048,12 +3048,6 @@ def render_span(span: IncludeSpan) -> tuple[dict[str, object], str]:
     return meta, f"===== $ {heading} =====\n{content}"
 
 
-_FRAGMENT_GROUPS = {
-    "rule": "rules",
-    "cmd": "cmds",
-    "file": "files",
-    "prompt": "prompts",
-}
 _HEADER_RE = re.compile(r"([A-Za-z][A-Za-z0-9_.-]*):(?:[ \t]+(.*)|[ \t]*)")
 _PRODUCER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(?:/[A-Za-z_][A-Za-z0-9_-]*)?")
 _VAR_RE = re.compile(VAR_NAME_PATTERN)
@@ -3130,28 +3124,6 @@ def resolve_fragment_scope(meta: dict[str, object]) -> str:
     if raw in VALID_SCOPES:
         return str(raw)
     return SCOPE_USER
-
-
-def group_fragments(
-    fragments: list[tuple[dict[str, object], str]],
-) -> tuple[dict[str, list[tuple[dict[str, object], str]]], list[str]]:
-    """Group fragments into rules, cmds, files, and prompts; also return unknown kinds."""
-    groups: dict[str, list[tuple[dict[str, object], str]]] = {
-        "rules": [],
-        "cmds": [],
-        "files": [],
-        "prompts": [],
-    }
-    unknown: list[str] = []
-    for meta, content in fragments:
-        group = _FRAGMENT_GROUPS.get(str(meta.get("kind")))
-        if group is None:
-            unknown.append(str(meta.get("kind")))
-        else:
-            norm_meta = dict(meta)
-            norm_meta["scope"] = resolve_fragment_scope(norm_meta)
-            groups[group].append((norm_meta, content))
-    return groups, unknown
 
 
 def parse_stdin_pipe(stdin_text: str) -> PipedInput:
@@ -4802,10 +4774,17 @@ def _parse_spec_pass(
                 if not prepass_only:
                     entries.append(("header", f"{hdr_key}\0{hdr_val}", cond_expr, list(cur_chain)))
             elif _is_file_directive_line(raw_line) or _is_file_directive_line(line):
+                _r_file, raw_opts, _raw_arg, raw_err = _split_directive_options_raw(
+                    raw_line, "file", "missing file target after ')'"
+                )
+                if prepass_only:
+                    if raw_err is not None or (raw_opts is not None and "{{" not in raw_opts):
+                        _parse_file_directive(raw_line, bvars, bundle_label, prog)
+                    continue
                 parsed_file = _parse_file_directive(raw_line, bvars, bundle_label, prog)
                 assert parsed_file is not None
                 inc_expr, explicit_f_scope = parsed_file
-                if prepass_only or not inc_expr:
+                if not inc_expr:
                     continue
                 is_dyn = _extract_subshell_command(inc_expr) is not None
                 if shell_info is not None:
@@ -4952,10 +4931,17 @@ def _parse_spec_pass(
                     if not prepass_only:
                         entries.append(("export", var_key, cond_expr, list(cur_chain)))
             elif _is_prompt_directive_line(raw_line) or _is_prompt_directive_line(line):
+                _r_prompt, raw_opts, _raw_arg, raw_err = _split_directive_options_raw(
+                    raw_line, "prompt", "missing prompt text after ')'"
+                )
+                if prepass_only:
+                    if raw_err is not None or (raw_opts is not None and "{{" not in raw_opts):
+                        _parse_prompt_directive(raw_line, bvars, bundle_label, prog)
+                    continue
                 parsed_prompt = _parse_prompt_directive(raw_line, bvars, bundle_label, prog)
                 assert parsed_prompt is not None
                 p_str, p_scope = parsed_prompt
-                if p_str and not prepass_only:
+                if p_str:
                     prompt_scopes_out.append(p_scope)
                     entries.append(("prompt", p_str, cond_expr, list(cur_chain)))
             else:

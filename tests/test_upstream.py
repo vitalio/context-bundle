@@ -495,17 +495,10 @@ class TestUpstream(AgentsBundleTestCase):
         self.assertEqual(mod.resolve_fragment_scope({"kind": "cmd", "scope": "bogus"}), "user")
         self.assertEqual(mod.resolve_fragment_scope({"kind": "prompt", "scope": "system"}), "system")
         self.assertEqual(mod.resolve_fragment_scope({"kind": "prompt"}), "user")
-        grouped, unknown = mod.group_fragments(
-            [
-                ({"kind": "rule", "id": "pkg:r"}, "body"),
-                ({"kind": "cmd", "scope": "system", "name": "uname"}, "out"),
-                ({"kind": "file", "name": "a.py"}, "A"),
-            ]
-        )
-        self.assertEqual(unknown, [])
-        self.assertEqual(grouped["rules"][0][0]["scope"], "system")
-        self.assertEqual(grouped["cmds"][0][0]["scope"], "system")
-        self.assertEqual(grouped["files"][0][0]["scope"], "user")
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "file", "scope": "user"}), "user")
+        self.assertEqual(mod.resolve_fragment_scope({"kind": "file", "scope": None}), "user")
+        self.assertFalse(hasattr(mod, "group_fragments"))
+        self.assertFalse(hasattr(mod, "_FRAGMENT_GROUPS"))
 
         (self.tmp / "AGENTS.md").write_text("# Root Agents\n", encoding="utf-8")
         (self.tmp / "local_user.txt").write_text("local user file\n", encoding="utf-8")

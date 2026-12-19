@@ -1070,6 +1070,56 @@ class TestBundle(AgentsBundleTestCase):
         ag_meta = next(m for m, _ in cli_ag_frags if m["kind"] == "file")
         self.assertEqual(ag_meta, {"kind": "file", "scope": "user", "name": "AGENTS.md", "chain": []})
 
+        # 4. Forward-exported {{sc}} options ahead of exporting bundle resolve in Pass 2
+        exporter = self.tmp / "scope_exporter.bundle"
+        exporter.write_text(
+            "let sc=system\n"
+            "let u_sc=user\n"
+            "export sc u_sc\n",
+            encoding="utf-8",
+        )
+        (self.tmp / ".context.bundle").write_text(
+            "file({{u_sc}}) AGENTS.md\n"
+            "file({{sc}}) sys_ref.md\n"
+            "file(scope={{sc}}) root_user.txt\n"
+            "file({{u_sc}}) $(printf child_user.txt)\n"
+            "prompt({{sc}}) Forward sys prompt\n"
+            "prompt(scope={{u_sc}}) Forward user prompt\n"
+            f"bundle {exporter.as_posix()}\n",
+            encoding="utf-8",
+        )
+        self._trust()
+        r_fwd = self._run([str(SCRIPT)], cwd=str(self.tmp))
+        self._assert_ok(r_fwd)
+        _n4, fwd_frags = self._extract_fragments(r_fwd.stdout)
+        fwd_non_rules = [
+            (m["kind"], m["scope"], m.get("name") or b.splitlines()[-1])
+            for m, b in fwd_frags
+            if m["kind"] != "rule"
+        ]
+        self.assertEqual(
+            fwd_non_rules,
+            [
+                ("file", "system", "sys_ref.md"),
+                ("file", "system", "root_user.txt"),
+                ("prompt", "system", "Forward sys prompt"),
+                ("file", "user", "AGENTS.md"),
+                ("file", "user", "child_user.txt"),
+                ("prompt", "user", "Forward user prompt"),
+            ],
+        )
+
+        (self.tmp / ".context.bundle").write_text(
+            "file({{sc}}) $(printf child_user.txt)\n"
+            f"bundle {exporter.as_posix()}\n",
+            encoding="utf-8",
+        )
+        self._trust()
+        r_fwd_bad = self._run([str(SCRIPT)], cwd=str(self.tmp))
+        self.assertEqual(r_fwd_bad.returncode, 2, msg=r_fwd_bad.stderr)
+        self.assertIn("cannot use 'system' scope on dynamic 'file " + chr(36) + "(...)'", r_fwd_bad.stderr)
+        self.assertNotIn("empty options", r_fwd_bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

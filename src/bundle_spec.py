@@ -856,10 +856,17 @@ def _parse_spec_pass(
                 if not prepass_only:
                     entries.append(("header", f"{hdr_key}\0{hdr_val}", cond_expr, list(cur_chain)))
             elif _is_file_directive_line(raw_line) or _is_file_directive_line(line):
+                _r_file, raw_opts, _raw_arg, raw_err = _split_directive_options_raw(
+                    raw_line, "file", "missing file target after ')'"
+                )
+                if prepass_only:
+                    if raw_err is not None or (raw_opts is not None and "{{" not in raw_opts):
+                        _parse_file_directive(raw_line, bvars, bundle_label, prog)
+                    continue
                 parsed_file = _parse_file_directive(raw_line, bvars, bundle_label, prog)
                 assert parsed_file is not None
                 inc_expr, explicit_f_scope = parsed_file
-                if prepass_only or not inc_expr:
+                if not inc_expr:
                     continue
                 is_dyn = _extract_subshell_command(inc_expr) is not None
                 if shell_info is not None:
@@ -1006,10 +1013,17 @@ def _parse_spec_pass(
                     if not prepass_only:
                         entries.append(("export", var_key, cond_expr, list(cur_chain)))
             elif _is_prompt_directive_line(raw_line) or _is_prompt_directive_line(line):
+                _r_prompt, raw_opts, _raw_arg, raw_err = _split_directive_options_raw(
+                    raw_line, "prompt", "missing prompt text after ')'"
+                )
+                if prepass_only:
+                    if raw_err is not None or (raw_opts is not None and "{{" not in raw_opts):
+                        _parse_prompt_directive(raw_line, bvars, bundle_label, prog)
+                    continue
                 parsed_prompt = _parse_prompt_directive(raw_line, bvars, bundle_label, prog)
                 assert parsed_prompt is not None
                 p_str, p_scope = parsed_prompt
-                if p_str and not prepass_only:
+                if p_str:
                     prompt_scopes_out.append(p_scope)
                     entries.append(("prompt", p_str, cond_expr, list(cur_chain)))
             else:

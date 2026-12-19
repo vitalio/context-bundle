@@ -1068,6 +1068,16 @@ class TestBundleSpec(AgentsBundleTestCase):
             ("prompt(system hi", "missing closing ')'"),
             ("prompt(system)hi", "expected whitespace after ')'"),
             ("prompt(system)", "missing prompt text after ')'"),
+            ("file({{sc}} AGENTS.md", "missing closing ')'"),
+            ("file({{sc}})", "missing file target after ')'"),
+            ("file({{sc}})AGENTS.md", "expected whitespace after ')'"),
+            ("file({{unset_sc}}) AGENTS.md", "empty options"),
+            ("file(scope={{unset_sc}}) AGENTS.md", "invalid scope value ''"),
+            ("prompt({{sc}} hi", "missing closing ')'"),
+            ("prompt({{sc}})", "missing prompt text after ')'"),
+            ("prompt({{sc}})hi", "expected whitespace after ')'"),
+            ("prompt({{unset_sc}}) hi", "empty options"),
+            ("prompt(scope={{unset_sc}}) hi", "invalid scope value ''"),
         )
         for bad_spec, expected_diag in bad_scope_specs:
             with self.subTest(bad_spec=bad_spec):
@@ -1076,6 +1086,68 @@ class TestBundleSpec(AgentsBundleTestCase):
                     spec_mod.parse_spec(bad_spec + "\n", work_dir=self.tmp)
                 self.assertEqual(cm.exception.code, 2)
                 self.assertIn(expected_diag, err_buf.getvalue())
+
+        # Forward-exported scope variables on file(...), prompt(...), and dynamic file(...) ahead of exporter
+        exporter = self.tmp / "export_scopes.bundle"
+        exporter.write_text(
+            "let sc_sys=system\n"
+            "let sc_usr=user\n"
+            "export sc_sys sc_usr\n",
+            encoding="utf-8",
+        )
+        fwd_spec = self.tmp / "fwd.bundle"
+        fwd_spec.write_text(
+            "file({{sc_sys}}) README.md\n"
+            "file(scope={{sc_usr}}) AGENTS.md\n"
+            "file({{sc_usr}}) $(printf README.md)\n"
+            "file(scope={{sc_usr}}) $(printf sub/AGENTS.md)\n"
+            "cmd({{sc_sys}}) printf fwd_sys_cmd\n"
+            "prompt({{sc_sys}}) Forward sys prompt\n"
+            "prompt(scope={{sc_usr}}) Forward user prompt\n"
+            f"bundle {exporter.as_posix()}\n",
+            encoding="utf-8",
+        )
+        trust_mod.trust_spec_file(fwd_spec)
+        rt_fwd: dict[str, object] = {}
+        fwd_entries = spec_mod.parse_spec(
+            fwd_spec.read_text(encoding="utf-8"),
+            work_dir=self.tmp,
+            root_spec_file=fwd_spec,
+            runtime_state=rt_fwd,
+        )
+        self.assertEqual(
+            list(zip([v for k, v, _c, _ch in fwd_entries if k == "file"], rt_fwd["file_scopes"])),
+            [
+                ("README.md", "system"),
+                ("AGENTS.md", "user"),
+                ("README.md", "user"),
+                ("sub/AGENTS.md", "user"),
+            ],
+        )
+        self.assertEqual(rt_fwd["cmd_options"], [spec_mod.CmdOptions(scope="system")])
+        self.assertEqual(
+            list(zip([v for k, v, _c, _ch in fwd_entries if k == "prompt"], rt_fwd["prompt_scopes"])),
+            [
+                ("Forward sys prompt", "system"),
+                ("Forward user prompt", "user"),
+            ],
+        )
+
+        marker = self.tmp / "should_not_run.txt"
+        for opt_form in ('{{sc_sys}}', 'scope={{sc_sys}}'):
+            with self.subTest(forward_dynamic_system_opt=opt_form):
+                fwd_bad = (
+                    f"file({opt_form}) $(printf README.md && : > {marker.as_posix()})\n"
+                    f"bundle {exporter.as_posix()}\n"
+                )
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf), self.assertRaises(SystemExit) as cm:
+                    spec_mod.parse_spec(fwd_bad, work_dir=self.tmp)
+                self.assertEqual(cm.exception.code, 2)
+                diag = err_buf.getvalue()
+                self.assertIn("cannot use 'system' scope on dynamic 'file " + chr(36) + "(...)'", diag)
+                self.assertNotIn("empty options", diag)
+                self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

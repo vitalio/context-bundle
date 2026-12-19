@@ -7,12 +7,6 @@ from src.core import prog_name
 from src.header import PROMPT_HEADER, RULES_HEADER, SCOPE_SYSTEM, SCOPE_USER, VALID_SCOPES, VAR_NAME_PATTERN
 
 
-_FRAGMENT_GROUPS = {
-    "rule": "rules",
-    "cmd": "cmds",
-    "file": "files",
-    "prompt": "prompts",
-}
 _HEADER_RE = re.compile(r"([A-Za-z][A-Za-z0-9_.-]*):(?:[ \t]+(.*)|[ \t]*)")
 _PRODUCER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*(?:/[A-Za-z_][A-Za-z0-9_-]*)?")
 _VAR_RE = re.compile(VAR_NAME_PATTERN)
@@ -89,28 +83,6 @@ def resolve_fragment_scope(meta: dict[str, object]) -> str:
     if raw in VALID_SCOPES:
         return str(raw)
     return SCOPE_USER
-
-
-def group_fragments(
-    fragments: list[tuple[dict[str, object], str]],
-) -> tuple[dict[str, list[tuple[dict[str, object], str]]], list[str]]:
-    """Group fragments into rules, cmds, files, and prompts; also return unknown kinds."""
-    groups: dict[str, list[tuple[dict[str, object], str]]] = {
-        "rules": [],
-        "cmds": [],
-        "files": [],
-        "prompts": [],
-    }
-    unknown: list[str] = []
-    for meta, content in fragments:
-        group = _FRAGMENT_GROUPS.get(str(meta.get("kind")))
-        if group is None:
-            unknown.append(str(meta.get("kind")))
-        else:
-            norm_meta = dict(meta)
-            norm_meta["scope"] = resolve_fragment_scope(norm_meta)
-            groups[group].append((norm_meta, content))
-    return groups, unknown
 
 
 def parse_stdin_pipe(stdin_text: str) -> PipedInput:
