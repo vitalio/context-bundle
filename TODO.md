@@ -1,4 +1,6 @@
-### 🎯 [NEXT] B10: Read file:// URLs directly from disk without URL caching and prune stale cache directories
+### 🔎 [REVIEW] B10: Read file:// URLs directly from disk without URL caching and prune stale cache directories
+
+> - **Note:** Read file:// URLs directly from disk without URL cache writes; prune legacy file:// entries, orphaned .origin files, and empty cache subdirectories.
 
 - Bump: `PATCH`
 - Fix local `file://` URL handling and cache directory hygiene in `src/packages.py`:

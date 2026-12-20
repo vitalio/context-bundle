@@ -19,6 +19,7 @@ import tempfile
 import textwrap
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 VERSION = "__VERSION__"

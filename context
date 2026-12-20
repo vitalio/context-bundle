@@ -20,6 +20,7 @@ import tempfile
 import textwrap
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 VERSION = "0.34.0"
@@ -1246,6 +1247,43 @@ def _is_embedded_producer_pkg(pkg_id: str, work_dir: Path | None = None) -> bool
     return repo_part.lower() == PRODUCER_NAME
 
 
+def _prune_empty_ancestors(target: Path, root: Path) -> None:
+    root_abs = Path(os.path.abspath(root))
+    cur = Path(os.path.abspath(target))
+    while cur != root_abs and root_abs in cur.parents:
+        if cur.is_dir() and not cur.is_symlink():
+            try:
+                cur.rmdir()
+            except OSError:
+                break
+        elif cur.exists() or cur.is_symlink():
+            break
+        cur = cur.parent
+
+
+def _prune_empty_subdirs(root: Path, skip_git_repos: bool = False) -> None:
+    if not root.is_dir() or root.is_symlink():
+        return
+
+    def _walk(cur: Path) -> None:
+        try:
+            children = list(cur.iterdir())
+        except OSError:
+            return
+        for child in children:
+            if not child.is_dir() or child.is_symlink():
+                continue
+            if skip_git_repos and (child.name == ".git" or (child / ".git").exists()):
+                continue
+            _walk(child)
+            try:
+                child.rmdir()
+            except OSError:
+                pass
+
+    _walk(root)
+
+
 def _ensure_remote_package(pkg_spec: str, refresh: bool = False) -> Path:
     prog = prog_name()
     repo_part, ref = _split_pkg_ref(pkg_spec, prog)
@@ -1267,7 +1305,8 @@ def _ensure_remote_package(pkg_spec: str, refresh: bool = False) -> Path:
             return lo_path
     refresh = _first_refresh(f"pkg:{pkg_spec}", refresh)
     url, slug = _package_url_and_slug(pkg_spec)
-    cdir = cache_dir_path() / "packages" / slug
+    pdir = cache_dir_path() / "packages"
+    cdir = pdir / slug
     if cdir.is_dir() and not refresh:
         return cdir
     cdir.parent.mkdir(parents=True, exist_ok=True)
@@ -1288,6 +1327,7 @@ def _ensure_remote_package(pkg_spec: str, refresh: bool = False) -> Path:
         check=False,
     )
     if r.returncode != 0:
+        _prune_empty_ancestors(cdir, pdir)
         raise SystemExit(f"{prog}: failed to fetch package {pkg_spec!r}: {r.stderr.strip()}")
     return cdir
 
@@ -1331,15 +1371,38 @@ def _get_package_catalog(
 
 
 def _download_url_text(url: str) -> str:
-    import urllib.request
-
     req = urllib.request.Request(url, headers={"User-Agent": f"context-bundle/{VERSION}"})
     with urllib.request.urlopen(req, timeout=15) as resp:
         return resp.read().decode("utf-8")
 
 
+def _resolve_local_file_url(url: str, prog: str) -> Path:
+    parsed = urllib.parse.urlsplit(url.strip())
+    if parsed.netloc.lower() not in ("", "localhost"):
+        raise SystemExit(
+            f"{prog}: failed to fetch {url!r}: unsupported file:// host {parsed.netloc!r}"
+        )
+    if not parsed.path:
+        raise SystemExit(f"{prog}: failed to fetch {url!r}: empty file path")
+    try:
+        pathname = urllib.request.url2pathname(parsed.path)
+    except Exception as exc:
+        raise SystemExit(f"{prog}: failed to fetch {url!r}: {exc}") from None
+    local_path = Path(pathname)
+    if not local_path.is_file():
+        reason = (
+            f"not a regular file: {local_path}"
+            if local_path.exists()
+            else f"file not found: {local_path}"
+        )
+        raise SystemExit(f"{prog}: failed to fetch {url!r}: {reason}")
+    return local_path
+
+
 def _fetch_url_file(url: str, refresh: bool = False) -> Path:
     prog = prog_name()
+    if urllib.parse.urlsplit(url.strip()).scheme.lower() == "file":
+        return _resolve_local_file_url(url, prog)
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", url)
     cpath = cache_dir_path() / "urls" / slug
     refresh = _first_refresh(f"url:{url}", refresh)
@@ -1574,16 +1637,45 @@ def cmd_update_cache() -> int:
             else:
                 counts["updated"] += 1
                 sys.stdout.write(f"{label}: updated {before} -> {after}\n")
+        _prune_empty_subdirs(pdir, skip_git_repos=True)
     if udir.is_dir():
-        cached = sorted(p for p in udir.iterdir() if p.is_file() and not p.name.endswith(URL_ORIGIN_SUFFIX))
-        for cpath in cached:
+        url_entries: set[Path] = set()
+        bare_origins: list[Path] = []
+        for p in udir.iterdir():
+            if not p.is_file():
+                continue
+            if (
+                p.name.endswith(URL_ORIGIN_SUFFIX)
+                and not p.with_name(p.name + URL_ORIGIN_SUFFIX).is_file()
+            ):
+                stem_name = p.name[: -len(URL_ORIGIN_SUFFIX)]
+                if stem_name:
+                    url_entries.add(udir / stem_name)
+                else:
+                    bare_origins.append(p)
+            else:
+                url_entries.add(p)
+        for origin in sorted(bare_origins):
+            url = origin.read_text(encoding="utf-8", errors="replace").strip()
+            origin.unlink(missing_ok=True)
+            counts["updated"] += 1
+            sys.stdout.write(f"url {url or origin.name}: pruned local file:// cache entry\n")
+        for cpath in sorted(url_entries):
             origin = cpath.with_name(cpath.name + URL_ORIGIN_SUFFIX)
             if not origin.is_file():
                 counts["skipped"] += 1
-                sys.stdout.write(f"url {cpath.name}: skipped (source URL not recorded; re-fetch with --refresh)\n")
+                sys.stdout.write(
+                    f"url {cpath.name}: skipped (source URL not recorded; re-fetch with --refresh)\n"
+                )
                 continue
-            url = origin.read_text(encoding="utf-8").strip()
-            label = f"url {url}"
+            url = origin.read_text(encoding="utf-8", errors="replace").strip()
+            label = f"url {url or origin.name}"
+            if not cpath.is_file() or url.lower().startswith("file://"):
+                cpath.unlink(missing_ok=True)
+                origin.unlink(missing_ok=True)
+                counts["updated"] += 1
+                sys.stdout.write(f"{label}: pruned local file:// cache entry\n")
+                continue
             try:
                 data = _download_url_text(url)
             except Exception as exc:
@@ -1597,6 +1689,7 @@ def cmd_update_cache() -> int:
                 cpath.write_text(data, encoding="utf-8")
                 counts["updated"] += 1
                 sys.stdout.write(f"{label}: updated\n")
+        _prune_empty_subdirs(udir)
     if sum(counts.values()) == 0:
         sys.stdout.write(f"No cached packages or URL files in {root}\n")
         return 0

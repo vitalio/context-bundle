@@ -461,12 +461,15 @@ declaration order followed by `user`-scoped `===== Prompt =====` fragments):
 
 ## Package Cache
 
-Remote packages are cloned into `<cache_dir>/packages` and URL files are saved
-in `<cache_dir>/urls` (`CONTEXT_BUNDLE_CACHE_DIR` overrides the default
-`~/.cache/context-bundle` location). `--refresh` re-fetches each remote package or URL
-at most once per run. `--update-cache` fetches and hard-resets every cached git
-package to its remote ref and re-downloads every cached URL file, printing one
-status line per item (exit code `1` when any item fails). Set
+Remote packages are cloned into `<cache_dir>/packages` and remote `http(s)://`
+URL files are saved in `<cache_dir>/urls` (`CONTEXT_BUNDLE_CACHE_DIR` overrides
+the default `~/.cache/context-bundle` location), while local `file://` URLs
+read directly from the local filesystem without writing to `<cache_dir>/urls`.
+`--refresh` re-fetches each remote package or `http(s)://` URL at most once per
+run. `--update-cache` fetches and hard-resets every cached git package to its
+remote ref, re-downloads every cached `http(s)://` URL file, and prunes legacy
+`file://` URL entries and empty leftover subdirectories, printing one status
+line per item (exit code `1` when any item fails). Set
 `CONTEXT_BUNDLE_LOCAL_PKG_DIR` to use a local package checkout for unpinned
 package references instead of the cache (explicit `@<ref>` package specs always
 fetch the requested ref into `<cache_dir>/packages/<owner>/<repo>@<ref>`);

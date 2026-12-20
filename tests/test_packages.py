@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Package discovery, git/URL cache, overlay, and --update-cache tests for context-bundle."""
+import contextlib
 import http.server
 import importlib
 import os
+import subprocess
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.helpers import AgentsBundleTestCase, SCRIPT
 
@@ -38,24 +41,54 @@ class TestPackages(AgentsBundleTestCase):
         self._assert_ok(r2)
         self.assertIn("package owner/repo: up to date", r2.stdout)
 
+    @contextlib.contextmanager
+    def _serve_http(self, respond):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = respond(self.path).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}"
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
     def test_update_cache_refreshes_url_files(self):
-        url_rule = self.tmp / "remote_rule.md"
-        url_rule.write_text("# Description: R\n- Remote rule body one.\n", encoding="utf-8")
-        cmd = [str(SCRIPT), "--rule", url_rule.as_uri()]
-        r1 = self._run(cmd, cwd=str(self.tmp), capture_output=True, text=True, check=False)
-        self._assert_ok(r1)
-        self.assertIn("Remote rule body one.", r1.stdout)
+        payload = ["# Description: R\n- Remote rule body one.\n"]
+        with self._serve_http(lambda _path: payload[0]) as base_url:
+            url = f"{base_url}/remote_rule.md"
+            cmd = [str(SCRIPT), "--rule", url]
+            r1 = self._run(cmd, cwd=str(self.tmp))
+            self._assert_ok(r1)
+            self.assertIn("Remote rule body one.", r1.stdout)
 
-        url_rule.write_text("# Description: R\n- Remote rule body two.\n", encoding="utf-8")
-        ru = self._run([str(SCRIPT), "--update-cache"], cwd=str(self.tmp), capture_output=True, text=True, check=False)
-        self._assert_ok(ru)
-        self.assertIn(f"url {url_rule.as_uri()}: updated", ru.stdout)
+            payload[0] = "# Description: R\n- Remote rule body two.\n"
+            r_cached = self._run(cmd, cwd=str(self.tmp))
+            self._assert_ok(r_cached)
+            self.assertIn("Remote rule body one.", r_cached.stdout)
 
-        r2 = self._run(cmd, cwd=str(self.tmp), capture_output=True, text=True, check=False)
-        self.assertIn("Remote rule body two.", r2.stdout)
+            ru = self._run([str(SCRIPT), "--update-cache"], cwd=str(self.tmp))
+            self._assert_ok(ru)
+            self.assertIn(f"url {url}: updated", ru.stdout)
 
-        ru2 = self._run([str(SCRIPT), "--update-cache"], cwd=str(self.tmp), capture_output=True, text=True, check=False)
-        self.assertIn(f"url {url_rule.as_uri()}: unchanged", ru2.stdout)
+            r2 = self._run(cmd, cwd=str(self.tmp))
+            self._assert_ok(r2)
+            self.assertIn("Remote rule body two.", r2.stdout)
+
+            ru2 = self._run([str(SCRIPT), "--update-cache"], cwd=str(self.tmp))
+            self._assert_ok(ru2)
+            self.assertIn(f"url {url}: unchanged", ru2.stdout)
 
     def test_refresh_fetches_each_remote_once_per_run(self):
         hits = []
@@ -439,6 +472,163 @@ class TestPackages(AgentsBundleTestCase):
         rules_dict, bundles_dict = pkg_mod._get_package_catalog("vitalio/agents-rules", work_dir=self.tmp)
         self.assertIn("core/start", rules_dict)
         self.assertIn("default", bundles_dict)
+
+    def test_file_url_reads_directly_without_caching_and_reflects_edits(self):
+        local_dir = self.tmp / "dir space"
+        local_dir.mkdir()
+        rule_path = local_dir / "café.md"
+        nested_path = local_dir / "nested.md"
+        bundle_path = local_dir / "flow.bundle"
+        rule_path.write_text("# Description: Direct\n- Direct file body v1.\n", encoding="utf-8")
+        nested_path.write_text("# Description: Nested\n- Nested relative body v1.\n", encoding="utf-8")
+        bundle_path.write_text(
+            f"rule {rule_path.as_uri()}\n"
+            "rule ./nested.md\n",
+            encoding="utf-8",
+        )
+        urls_cache = self.tmp / "cache" / "urls"
+
+        r1 = self._run([str(SCRIPT), "--bundle", bundle_path.as_uri(), "--plain"], cwd=str(self.tmp))
+        self._assert_ok(r1)
+        self.assertIn("Direct file body v1.", r1.stdout)
+        self.assertIn("Nested relative body v1.", r1.stdout)
+        self.assertFalse(urls_cache.exists())
+
+        localhost_url = rule_path.as_uri().replace("file:///", "file://localhost/", 1)
+        r_lh = self._run([str(SCRIPT), "--rule", localhost_url], cwd=str(self.tmp))
+        self._assert_ok(r_lh)
+        self.assertIn("Direct file body v1.", r_lh.stdout)
+        self.assertFalse(urls_cache.exists())
+
+        # Edits on disk take effect immediately without --refresh
+        rule_path.write_text("# Description: Direct\n- Direct file body v2.\n", encoding="utf-8")
+        nested_path.write_text("# Description: Nested\n- Nested relative body v2.\n", encoding="utf-8")
+        r2 = self._run([str(SCRIPT), "--bundle", bundle_path.as_uri(), "--plain"], cwd=str(self.tmp))
+        self._assert_ok(r2)
+        self.assertIn("Direct file body v2.", r2.stdout)
+        self.assertIn("Nested relative body v2.", r2.stdout)
+        self.assertFalse(urls_cache.exists())
+
+        # file:// remains classified as __url__ and rejected by --compile
+        (self.tmp / ".context.bundle").write_text(f"rule {rule_path.as_uri()}\n", encoding="utf-8")
+        r_comp = self._run([str(SCRIPT), "--compile", "-C", str(self.tmp)], cwd=str(self.tmp))
+        self.assertNotEqual(r_comp.returncode, 0)
+        self.assertIn("cannot compile", r_comp.stderr)
+
+    def test_file_url_error_reporting_for_missing_target_and_invalid_host(self):
+        missing_url = (self.tmp / "nonexistent_rule.md").as_uri()
+        dir_url = self.tmp.as_uri()
+        bad_host_url = "file://remotehost/tmp/rule.md"
+        for case, bad_url in (
+            ("missing_file", missing_url),
+            ("directory_target", dir_url),
+            ("unsupported_netloc", bad_host_url),
+        ):
+            with self.subTest(case=case):
+                r = self._run([str(SCRIPT), "--rule", bad_url], cwd=str(self.tmp))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"failed to fetch {bad_url!r}:", r.stderr)
+                self.assertFalse((self.tmp / "cache" / "urls").exists())
+
+    def test_update_cache_prunes_legacy_file_urls_and_orphaned_origins(self):
+        udir = self.tmp / "cache" / "urls"
+        udir.mkdir(parents=True)
+        deleted_url = (self.tmp / "deleted_local_rule.md").as_uri()
+        legacy_payload = udir / "file____deleted_local_rule.md"
+        legacy_origin = udir / "file____deleted_local_rule.md.origin"
+        legacy_payload.write_text("- Stale cached file:// rule.\n", encoding="utf-8")
+        legacy_origin.write_text(deleted_url + "\n", encoding="utf-8")
+
+        orphan_file_url = (self.tmp / "orphan_deleted.md").as_uri()
+        orphan_file_origin = udir / "file____orphan_deleted.md.origin"
+        orphan_file_origin.write_text(orphan_file_url + "\n", encoding="utf-8")
+
+        orphan_http_url = "http://127.0.0.1:9/orphaned.md"
+        orphan_http_origin = udir / "http_127.0.0.1_9_orphaned.md.origin"
+        orphan_http_origin.write_text(orphan_http_url + "\n", encoding="utf-8")
+
+        with self._serve_http(lambda _path: "# Description: Live\n- Live HTTP body.\n") as base_url:
+            live_url = f"{base_url}/live.md"
+            r_seed = self._run([str(SCRIPT), "--rule", live_url], cwd=str(self.tmp))
+            self._assert_ok(r_seed)
+
+            ru = self._run([str(SCRIPT), "--update-cache"], cwd=str(self.tmp))
+            self._assert_ok(ru)
+
+        self.assertIn(f"url {deleted_url}: pruned local file:// cache entry", ru.stdout)
+        self.assertIn(f"url {orphan_file_url}: pruned local file:// cache entry", ru.stdout)
+        self.assertIn(f"url {orphan_http_url}: pruned local file:// cache entry", ru.stdout)
+        self.assertIn(f"url {live_url}: unchanged", ru.stdout)
+        self.assertIn("Refreshed cache: 3 updated, 1 unchanged, 0 skipped, 0 failed.", ru.stdout)
+        self.assertFalse(legacy_payload.exists())
+        self.assertFalse(legacy_origin.exists())
+        self.assertFalse(orphan_file_origin.exists())
+        self.assertFalse(orphan_http_origin.exists())
+
+    def test_failed_clone_and_update_cache_prune_empty_cache_directories(self):
+        pdir = self.tmp / "cache" / "packages"
+        udir = self.tmp / "cache" / "urls"
+
+        # Seed a valid cached git repo under kept_owner (containing empty .git/refs/tags)
+        upstream = self.tmp / "kept_upstream"
+        upstream.mkdir()
+        self._git(upstream, "init", "-q")
+        self._git(upstream, "symbolic-ref", "HEAD", "refs/heads/main")
+        (upstream / "f.txt").write_text("ok\n", encoding="utf-8")
+        self._git(upstream, "add", "f.txt")
+        self._git(upstream, "commit", "-q", "-m", "init")
+        kept_repo = pdir / "kept_owner" / "valid_repo"
+        kept_repo.parent.mkdir(parents=True)
+        self._git(self.tmp, "clone", "-q", "--depth", "1", upstream.as_uri(), str(kept_repo))
+        git_empty_tags_dir = kept_repo / ".git" / "refs" / "tags"
+        git_empty_tags_dir.mkdir(parents=True, exist_ok=True)
+
+        env = {
+            **self._offline_env(),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "url.file:///nonexistent_git_origin/.insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://github.com/",
+        }
+        for spec in (
+            "ghost_owner/missing_repo:core",
+            "ghost_nested/missing_repo@feat/sub:core",
+            "kept_owner/missing_repo:core",
+        ):
+            with self.subTest(failed_spec=spec):
+                rf = self._run([str(SCRIPT), "--rule", spec], cwd=str(self.tmp), env=env)
+                self.assertNotEqual(rf.returncode, 0)
+                self.assertIn("failed to fetch package", rf.stderr)
+
+        self.assertFalse((pdir / "ghost_owner").exists())
+        self.assertFalse((pdir / "ghost_nested").exists())
+        self.assertFalse((pdir / "kept_owner" / "missing_repo").exists())
+        self.assertTrue(kept_repo.is_dir())
+
+        # Also clean up when a failed clone created an empty target directory itself
+        mod = self._load_bundle_module()
+
+        def fake_failed_clone(cmd, **_kwargs):
+            Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: clone failed")
+
+        with mock.patch.dict(os.environ, self._offline_env(), clear=True):
+            with mock.patch.object(mod.subprocess, "run", side_effect=fake_failed_clone):
+                with self.assertRaises(SystemExit):
+                    mod._ensure_remote_package("empty_target_owner/empty_repo")
+        self.assertFalse((pdir / "empty_target_owner").exists())
+
+        # Seed leftover empty subdirectories under packages/ and urls/ and prune via --update-cache
+        (pdir / "stale_owner" / "deep_empty").mkdir(parents=True)
+        (pdir / "kept_owner" / "empty_sibling").mkdir(parents=True)
+        (udir / "stale_url_dir" / "nested_empty").mkdir(parents=True)
+
+        ru = self._run([str(SCRIPT), "--update-cache"], cwd=str(self.tmp))
+        self._assert_ok(ru)
+        self.assertFalse((pdir / "stale_owner").exists())
+        self.assertFalse((pdir / "kept_owner" / "empty_sibling").exists())
+        self.assertFalse((udir / "stale_url_dir").exists())
+        self.assertTrue(kept_repo.is_dir())
+        self.assertTrue(git_empty_tags_dir.is_dir())
 
 
 class TestPackageOverlay(AgentsBundleTestCase):
