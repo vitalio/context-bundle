@@ -1,3 +1,20 @@
+### ✅ [DONE] B10: Read file:// URLs directly from disk without URL caching and prune stale cache directories
+
+> - **Note:** 2026-12-21, verified in 3a7707b: direct file:// URL resolution without cache writes, legacy file:// and orphaned .origin pruning, empty cache subdirectory cleanup, README sync, and regression tests
+
+- Bump: `PATCH`
+- Fix local `file://` URL handling and cache directory hygiene in `src/packages.py`:
+  - **Direct `file://` resolution without `<cache_dir>/urls/` writes (`_fetch_url_file()`)**:
+    - Resolve `file://` URLs directly to their local `Path` via `urllib.parse.urlsplit()` and `urllib.request.url2pathname()` (accepting empty or `localhost` netloc, failing explicitly via `SystemExit` with `failed to fetch '<url>': ...` when the netloc is unsupported or the target file does not exist) and return that local `Path` without writing `<slug>` or `<slug>.origin` files under `<cache_dir>/urls/`.
+    - Keep `file://` classified as `"__url__"` in `_parse_target_spec()` (`src/rules_engine.py`) and `_URL_PREFIXES` (`src/compile.py`) so relative nested URL resolution (`base_url`), external bundle trust boundaries, and `--compile` rejection continue to work unchanged while on-disk edits take effect immediately without `--refresh`.
+  - **Legacy `file://` URL cache pruning and empty-directory cleanup (`cmd_update_cache()`, `_ensure_remote_package()`)**:
+    - In `cmd_update_cache()`, when a cached entry in `<cache_dir>/urls/` has a `.origin` URL starting with `file://` (or an orphaned `.origin` file without its payload file), unlink the cached file and `.origin` file instead of calling `_download_url_text()`, print `url <url>: pruned local file:// cache entry`, and count the cleanup under `updated` so deleted local `file://` targets never fail `--update-cache`.
+    - In `_ensure_remote_package()`, clean up any newly created empty `<cache_dir>/packages/...` target and empty ancestor directories under `<cache_dir>/packages` when `git clone` fails (preserving non-empty owner directories), and prune empty leftover subdirectories under `<cache_dir>/packages` and `<cache_dir>/urls` during `cmd_update_cache()`.
+- Sync `README.md` (`Caching` section) to note that `<cache_dir>/urls` stores remote `http(s)://` URL files while `file://` URLs read directly from the local filesystem.
+- Update `test_update_cache_refreshes_url_files` in `tests/test_packages.py` to use a local loopback `http.server.HTTPServer` instead of `Path.as_uri()`, and add regression tests covering direct `file://` reads without `<cache_dir>/urls/` writes, immediate on-disk update visibility, missing-file error reporting, legacy `file://` cache pruning on `--update-cache` after target deletion, and empty directory cleanup after failed `git clone` and `--update-cache`.
+
+---
+
 ### ✅ [DONE] F55: Add system/user fragment scope markers, directive scope options, and system-first stream ordering
 
 > - **Note:** 2026-12-19, Verified system/user fragment scope markers, directive scope options, Pass-1 templated option deferral, dead helper removal, and system-first stream ordering
@@ -415,21 +432,7 @@
 
 ---
 
-### ✅ [DONE] F43: Remove legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims
-
-> - **Depends on:** `F42`
-> - **Note:** 2026-11-28, Removed legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims across src/, install.sh, README.md, AGENTS.md, and tests/.
-
-- Bump: `PATCH`
-- Remove post-ADR-0004 legacy migration shims and fallbacks across `src/`, `install.sh`, `README.md`, `AGENTS.md`, and `tests/` (keeping canonical `context-bundle-protocol` v1 variable normalization `<owner>.<repo>.*` / `todo_md.*` in `src/upstream.py` intact):
-  - `src/header.py` & `src/bundle.py`: remove `LEGACY_REPO_MARKER`, `LEGACY_SPEC_FILE_NAME` (`.agents_bundle`), and `LEGACY_RULE_ID`; resolve only `SPEC_FILE_NAME` (`.context.bundle`) in `find_spec_file()`, `cmd_trust()`, `parse_spec()`, and `build_bundle()`; remove `LEGACY_RULE_ID` and `"agents_bundle"` from `spec_rules` / `upstream_rule_entries` filters; drop `(or .agents_bundle)` from `HELP_SECTIONS` and error messages.
-  - `src/core.py`: remove `_OBSOLETE_VITALIO_PKGS = ("agents_bundle", "run_block", "todo_md")` and `_migrate_and_prune_cache()` (`~/.cache/agents_bundle` migration and obsolete package pruning).
-  - `src/cli.py` & `install.sh`: remove `_remove_legacy_binary()`, `LEGACY_REPO_MARKER` checks, `self_file.name == "agents_bundle"` rename logic in `cmd_update()`, and `agents_bundle` binary/cache cleanup in `cmd_uninstall()` and `install.sh`.
-  - `README.md`, `AGENTS.md`, & `tests/`: remove `.agents_bundle` and `~/.cache/agents_bundle` migration references from documentation; update `tests/helpers.py`, `tests/test_bundle.py`, `tests/test_rules_engine.py`, `tests/test_cli.py`, `tests/test_core.py`, and `tests/test_includes.py` to use `.context.bundle`, `vitalio/todo-md`, and `context_bundle_mod`, and remove obsolete legacy migration tests.
-- Rebuild `./context` via `python3 build.py` and verify the full unit test suite passes.
-
----
-
+- ✅ [DONE] F43: Remove legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims — *2026-11-28, Removed legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims across src/, install.sh, README.md, AGENTS.md, and tests/.* · depends: `F42`
 - ✅ [DONE] F42: Fold --check-update into --update [--check | --force], separate Usage: from Commands: in context -h, and compact left-column signatures — *2026-11-28, Folded --check-update and --self-update into --update [--check | --force], separated Usage: from Commands: in context -h, compacted left-column signatures, and added HELP_MAX_LEFT guard.*
 - ✅ [DONE] D1: Design local .context/ overlays, package lock/vendoring, and ephemeral task-scout bundles — *2026-11-28, Rejected dedicated .context/, lock.json, vendor/, and tasks/ engine abstractions in favor of removing hardcoded DEFAULT_RULES_PKG (F44), compiling self-contained AGENTS.md with in-place <!-- context:compiled --> blocks and -f/--file selection (F35), and using standard conditional bundle directives for preload slices.* · depends: `F39 -> F40 -> F41`, `B3`
 - ✅ [DONE] F41: Require trusted.json for all commands including context --tree and deduplicate trust-tree walks — *2026-11-27, Required trusted.json for all commands including context --tree, deduplicated trust-tree walks via cached snapshot, qualified external templates with bundle identity, and added target dir hint and positional [DIR] to --trust.* · depends: `F40`
