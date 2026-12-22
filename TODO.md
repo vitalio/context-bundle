@@ -1,4 +1,6 @@
-### 🎯 [NEXT] B11: Isolate sys.stdin in direct main() TTY progress test on FIFO CI runners
+### 🔎 [REVIEW] B11: Isolate sys.stdin in direct main() TTY progress test on FIFO CI runners
+
+> - **Note:** Isolated sys.stdin with _TtyStringIO in direct main() TTY progress test and added in-process TTY vs empty FIFO stdin unit tests
 
 - Bump: `PATCH`
 - Fix `test_cmd_tty_progress_indicator_and_missing_dev_tty_fallback` in `tests/test_trust.py`:

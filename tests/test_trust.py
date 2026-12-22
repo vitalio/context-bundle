@@ -932,6 +932,7 @@ class TestTrust(AgentsBundleTestCase):
             os.chdir(self.tmp)
             with (
                 mock.patch.object(sys, "argv", ["context"]),
+                mock.patch.object(sys, "stdin", _TtyStringIO("")),
                 contextlib.redirect_stdout(tty_bundle_out),
                 contextlib.redirect_stderr(tty_bundle_err),
             ):

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import AgentsBundleTestCase, SCRIPT
+from tests.helpers import AgentsBundleTestCase, SCRIPT, _TtyStringIO
 
 
 class TestBundle(AgentsBundleTestCase):
@@ -441,6 +441,67 @@ class TestBundle(AgentsBundleTestCase):
         )
         self._assert_ok(r_null)
         self.assertIn("marker_should_not_run", r_null.stdout)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _open_fifo_stdin(payload=b""):
+        r_fd, w_fd = os.pipe()
+        try:
+            if payload:
+                os.write(w_fd, payload)
+        finally:
+            os.close(w_fd)
+        with os.fdopen(r_fd, "r", encoding="utf-8") as stream:
+            yield stream
+
+    def test_in_process_cmd_bundle_and_main_tty_stdin_vs_empty_fifo(self):
+        mod = self._load_bundle_module()
+        proj = self.tmp / "inproc_stdin_proj"
+        proj.mkdir()
+        (proj / "note.txt").write_text("inproc_tty_stdin_ok\n", encoding="utf-8")
+        (proj / ".context.bundle").write_text(
+            "file note.txt\n"
+            "prompt Ready\n",
+            encoding="utf-8",
+        )
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(proj)
+            for entry_name, entry_fn in (("cmd_bundle", mod.cmd_bundle), ("main", mod.main)):
+                with self.subTest(entry=entry_name, stdin="tty_stringio"):
+                    out_buf = io.StringIO()
+                    err_buf = _TtyStringIO()
+                    with (
+                        mock.patch.object(sys, "argv", ["context"]),
+                        mock.patch.object(sys, "stdin", _TtyStringIO("")),
+                        contextlib.redirect_stdout(out_buf),
+                        contextlib.redirect_stderr(err_buf),
+                    ):
+                        rc_ok = entry_fn([])
+                    self.assertEqual(rc_ok, 0)
+                    self.assertEqual(err_buf.getvalue(), "")
+                    self.assertIn("inproc_tty_stdin_ok", out_buf.getvalue())
+
+                for fifo_case, payload in (("empty", b""), ("whitespace", b"  \n")):
+                    with self.subTest(entry=entry_name, stdin=f"fifo_{fifo_case}"):
+                        out_buf = io.StringIO()
+                        err_buf = _TtyStringIO()
+                        with (
+                            self._open_fifo_stdin(payload) as fifo_in,
+                            mock.patch.object(sys, "argv", ["context"]),
+                            mock.patch.object(sys, "stdin", fifo_in),
+                            contextlib.redirect_stdout(out_buf),
+                            contextlib.redirect_stderr(err_buf),
+                        ):
+                            rc_fifo = entry_fn([])
+                        self.assertEqual(rc_fifo, 2)
+                        self.assertEqual(out_buf.getvalue(), "")
+                        self.assertEqual(
+                            err_buf.getvalue(),
+                            "context: empty piped input on stdin (upstream command failed?)\n",
+                        )
+        finally:
+            os.chdir(old_cwd)
 
     def test_source_provenance_and_command_telemetry(self):
         mod = self._load_bundle_module()
