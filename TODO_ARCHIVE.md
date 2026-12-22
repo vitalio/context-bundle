@@ -1,3 +1,16 @@
+### ✅ [DONE] B11: Isolate sys.stdin in direct main() TTY progress test on FIFO CI runners
+
+> - **Note:** 2026-12-22, verified in 11eda9d: sys.stdin isolation with _TtyStringIO in direct main() TTY progress test and in-process TTY vs empty FIFO stdin unit tests
+
+- Bump: `PATCH`
+- Fix `test_cmd_tty_progress_indicator_and_missing_dev_tty_fallback` in `tests/test_trust.py`:
+  - Patch `sys.stdin` with `_TtyStringIO("")` around the direct in-process `mod.main([])` invocation (`tests/test_trust.py:933-939`), matching `_run_in_process()` in `tests/helpers.py:168`, so headless CI runners that attach an empty closed FIFO pipe (`S_ISFIFO`) to file descriptor `0` do not trigger the `not piped_raw.strip() and _stdin_is_fifo()` exit-code `2` guard in `cmd_bundle()` (`src/bundle.py:794-801`).
+  - Add an explicit unit test covering `cmd_bundle()` / `mod.main([])` with `_TtyStringIO("")` on `sys.stdin` (exit `0`) versus an empty FIFO pipe on `sys.stdin` (exit `2` with `empty piped input on stdin` diagnostic on `stderr`).
+- Acceptance criteria:
+  - `bash -n install.sh`, `python3 build.py && python3 build.py --check`, and `python3 -m unittest discover -s tests` pass both in an interactive terminal and when file descriptor `0` of the test runner is an empty closed FIFO pipe.
+
+---
+
 ### ✅ [DONE] B10: Read file:// URLs directly from disk without URL caching and prune stale cache directories
 
 > - **Note:** 2026-12-21, verified in 3a7707b: direct file:// URL resolution without cache writes, legacy file:// and orphaned .origin pruning, empty cache subdirectory cleanup, README sync, and regression tests
@@ -416,22 +429,7 @@
 
 ---
 
-### ✅ [DONE] F44: Remove hardcoded DEFAULT_RULES_PKG (vitalio/agents-rules) and resolve root targets without hidden package fallback
-
-> - **Depends on:** `D1`, `F43`
-> - **Note:** 2026-11-28, Removed hardcoded DEFAULT_RULES_PKG, resolved root targets via explicit packages/paths or local agents/, disabled intra-package repo-shorthand fallback, passed GIT_TERMINAL_PROMPT=0 and DEVNULL stdin to git clone, updated --list/--init, and tracked local package bundles in trusted.json.
-
-- Bump: `MINOR`
-- Remove `DEFAULT_RULES_PKG = "vitalio/agents-rules"` from `src/header.py`, `src/core.py`, `src/rules_engine.py`, `src/bundle.py`, and `src/cli.py` so `context` has no hardcoded knowledge of `vitalio/agents-rules`:
-  - Root-level `bundle` and `rule` directives in `.context.bundle` and CLI (`context bundle ...`, `context rule ...`) must specify an explicit `<owner>/<repo>[@<ref>][:<item>]` package, URL, or local path (`./...`, `../...`), or match a rule/bundle in the current repository's local `agents/` directory; nested directives inside an external package bundle continue to inherit `default_pkg = child_pkg`.
-  - Do not fall back to `<owner>/<repo>` repo-shorthand in `_parse_target_spec()` when `default_pkg` is set (nested directives inside a package bundle) and the unprefixed two-segment target (e.g. `rule role/reivew`) does not exist in `default_pkg`, so typos in intra-package rule or bundle paths fail immediately with `unknown rule/bundle ... in package ...` instead of attempting to clone `https://github.com/<seg1>/<seg2>.git`.
-  - Pass `GIT_TERMINAL_PROMPT=0` in `env` and `stdin=subprocess.DEVNULL` to `git clone` in `_ensure_remote_package()` so nonexistent or unauthenticated remote packages fail fast without blocking on an interactive `Username for 'https://github.com':` prompt.
-  - Update `context --list [pkg]` (`cmd_list_rules()`) so running without a `pkg` argument lists built-in variables together with any local `agents/` bundles/rules and packages referenced in the current `.context.bundle` (or prints a usage hint when none are present), and update `default_spec_template()` (`context --init`) and `HELP_SECTIONS` (`{default_pkg}` removal in `src/header.py` and `src/core.py`).
-  - Fix nested target resolution when a local directory package (`./path/to/pkg:<item>`) includes sibling bundles or rules so `work_dir` remains anchored at the repository root and local package files inside `root_dir` are tracked as local files in `trusted.json`.
-  - Update `README.md`, `AGENTS.md`, and unit tests in `tests/test_core.py`, `tests/test_cli.py`, `tests/test_rules_engine.py`, and `tests/test_bundle.py`, rebuild `./context` via `python3 build.py`, and verify `python3 build.py --check`.
-
----
-
+- ✅ [DONE] F44: Remove hardcoded DEFAULT_RULES_PKG (vitalio/agents-rules) and resolve root targets without hidden package fallback — *2026-11-28, Removed hardcoded DEFAULT_RULES_PKG, resolved root targets via explicit packages/paths or local agents/, disabled intra-package repo-shorthand fallback, passed GIT_TERMINAL_PROMPT=0 and DEVNULL stdin to git clone, updated --list/--init, and tracked local package bundles in trusted.json.* · depends: `D1`, `F43`
 - ✅ [DONE] F43: Remove legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims — *2026-11-28, Removed legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims across src/, install.sh, README.md, AGENTS.md, and tests/.* · depends: `F42`
 - ✅ [DONE] F42: Fold --check-update into --update [--check | --force], separate Usage: from Commands: in context -h, and compact left-column signatures — *2026-11-28, Folded --check-update and --self-update into --update [--check | --force], separated Usage: from Commands: in context -h, compacted left-column signatures, and added HELP_MAX_LEFT guard.*
 - ✅ [DONE] D1: Design local .context/ overlays, package lock/vendoring, and ephemeral task-scout bundles — *2026-11-28, Rejected dedicated .context/, lock.json, vendor/, and tasks/ engine abstractions in favor of removing hardcoded DEFAULT_RULES_PKG (F44), compiling self-contained AGENTS.md with in-place <!-- context:compiled --> blocks and -f/--file selection (F35), and using standard conditional bundle directives for preload slices.* · depends: `F39 -> F40 -> F41`, `B3`
