@@ -1,3 +1,30 @@
+### ✅ [DONE] B12: Render symlinks in context --tree without traversing targets
+
+> - **Note:** 2026-12-22, verified: git ls-files and os.walk symlink discovery without target traversal, broken-link detection, AGENTS.md pinning, -x exclusion, budgets, docs, and unit tests
+
+`_collect_repo_files()` in `src/tree.py` filters `os.lstat()` entries with `stat.S_ISREG(st.st_mode)` in both the `git ls-files` path and the `os.walk()` fallback path, dropping file and broken symlinks (`stat.S_ISLNK`), while directory symlinks in `os.walk()` land in `dirnames`, are not traversed under `followlinks=False`, and produce no tree nodes.
+
+#### Scope
+- **Symlink discovery (`src/tree.py`, `_collect_repo_files()`):**
+  - In the `git ls-files --cached --others --exclude-standard` branch, collect entries where `os.lstat()` reports `stat.S_ISREG(st.st_mode)` or `stat.S_ISLNK(st.st_mode)` (keeping `_is_under_excluded()` ahead of collection so `-x <dir_link>` renders `<dir_link>/ (excluded)` without a duplicate leaf line).
+  - In the `os.walk()` fallback branch, check `dirnames` against `_TREE_SKIP_DIRS`, `excluded_set` (recording `found_excluded` and skipping on match), and `os.lstat()` before recursing: when a `dirnames` entry is a symlink (`stat.S_ISLNK`), do not append it to `kept_dirs` (never recurse into symlinked directories) and instead collect it as a leaf entry unless matched by `_matches_ignore(..., is_dir=True)`. In `filenames`, collect `stat.S_ISREG` and `stat.S_ISLNK` entries not matched by `_matches_ignore(..., is_dir=False)`.
+- **Safe metadata & tree rendering (`src/tree.py`, `build_repo_tree()`):**
+  - Inspect symlinks via `os.lstat()` and `os.readlink()` without opening target file contents (avoiding reads outside the repository or blocking on FIFOs/devices), and check `os.stat()` only to detect dangling targets (`OSError`).
+  - Render symlinks as `<name> -> <target>` (without `(0L)` or byte tags), or `<name> -> <target> (broken)` when `os.stat()` fails.
+  - Count symlinks as leaf entries for directory counts, `AGENTS.md` pinning (`dirs_with_agents`), Stage 1/3 collapsing, and Stage 2 truncation while contributing `0` lines and `0` bytes to directory and `# Total:` summaries.
+- **Docs, tests & build (`tests/test_tree.py`, `README.md`, `build.py`, `context`):**
+  - Add unit tests in `tests/test_tree.py` (`TestTree`) covering tracked/untracked file symlinks, directory symlinks (verifying non-traversal of external/cyclic targets), broken symlinks, `AGENTS.md` symlinks (pinning and ignore preservation), `-x` exclusion of a symlinked directory, and `git ls-files` vs `os.walk()` parity.
+  - Document `<name> -> <target>` symlink rendering under `--tree` in `README.md` and rebuild `context` via `python3 build.py && python3 build.py --check`.
+
+#### Acceptance Criteria
+- File, directory, and broken symlinks render as `<name> -> <target>` (with ` (broken)` when dangling) in both Git and non-Git (`os.walk()`) modes without traversing into symlinked directories or reading symlink target contents.
+- Symlinked `AGENTS.md` pins first in its directory, survives `.gitignore`/`.cvsignore` rules, and marks collapsed ancestor summaries with `, AGENTS.md`.
+- `-x <dir_link>` renders `<dir_link>/ (excluded)` once without a duplicate `<dir_link> -> <target>` entry.
+- Symlinks participate in `--max-lines` and `--max-tokens` budgets without adding target line/byte counts to `# Total:`.
+- `python3 build.py && python3 build.py --check` and `python3 -m unittest discover -s tests` pass.
+
+---
+
 ### ✅ [DONE] B11: Isolate sys.stdin in direct main() TTY progress test on FIFO CI runners
 
 > - **Note:** 2026-12-22, verified in 11eda9d: sys.stdin isolation with _TtyStringIO in direct main() TTY progress test and in-process TTY vs empty FIFO stdin unit tests
@@ -414,21 +441,7 @@
 
 ---
 
-### ✅ [DONE] F45: Replace bare bundle/rule subcommands with --bundle/--rule and show '{prog} [k=v ...] [FILE ...]' in Commands:
-
-> - **Depends on:** `F42`, `F44`
-> - **Note:** 2026-11-28, Verified --bundle/--rule CLI cutover and {prog} default command prefix in v0.26.0
-
-- Bump: `MINOR`
-- Replace bare positional `bundle` and `rule` subcommands with `--bundle` and `--rule` in `src/cli.py` and `src/header.py`:
-  - Route `args[0] == "--bundle"` (usage: `{prog} --bundle <pkg>[:<name>] [k=v] [-C DIR] [-p TEXT] [--plain] [-v] [--refresh]`) and `args[0] == "--rule"` in `main()` (`src/cli.py`).
-  - When `args[0]` is bare `"bundle"` or `"rule"`, fail with exit code `2` and `f"{prog}: unknown bare command '{args[0]}'; did you mean '--{args[0]}'?"` so every non-default command uses the `--<command>` flag contract.
-- Update `HELP_USAGE` and `HELP_SECTIONS` in `src/header.py`:
-  - In `Commands:`, prefix the bare default invocation row with `{prog}` (`"{prog} [k=v ...] [FILE ...]"`) per `agents/cli/help.md`, and update the subcommand rows to `"--bundle <pkg>[:<name>] [k=v]"` and `"--rule <pkg>[:<name...>] [k=v]"`.
-- Update `README.md`, `AGENTS.md`, and unit tests in `tests/test_cli.py`, `tests/test_core.py`, `tests/test_rules_engine.py`, and `tests/test_bundle.py`, rebuild `./context` via `python3 build.py`, and verify `python3 build.py --check`.
-
----
-
+- ✅ [DONE] F45: Replace bare bundle/rule subcommands with --bundle/--rule and show '{prog} [k=v ...] [FILE ...]' in Commands: — *2026-11-28, Verified --bundle/--rule CLI cutover and {prog} default command prefix in v0.26.0* · depends: `F42`, `F44`
 - ✅ [DONE] F44: Remove hardcoded DEFAULT_RULES_PKG (vitalio/agents-rules) and resolve root targets without hidden package fallback — *2026-11-28, Removed hardcoded DEFAULT_RULES_PKG, resolved root targets via explicit packages/paths or local agents/, disabled intra-package repo-shorthand fallback, passed GIT_TERMINAL_PROMPT=0 and DEVNULL stdin to git clone, updated --list/--init, and tracked local package bundles in trusted.json.* · depends: `D1`, `F43`
 - ✅ [DONE] F43: Remove legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims — *2026-11-28, Removed legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims across src/, install.sh, README.md, AGENTS.md, and tests/.* · depends: `F42`
 - ✅ [DONE] F42: Fold --check-update into --update [--check | --force], separate Usage: from Commands: in context -h, and compact left-column signatures — *2026-11-28, Folded --check-update and --self-update into --update [--check | --force], separated Usage: from Commands: in context -h, compacted left-column signatures, and added HELP_MAX_LEFT guard.*
