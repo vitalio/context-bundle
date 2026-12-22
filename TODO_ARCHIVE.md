@@ -1,3 +1,30 @@
+### ✅ [DONE] B13: Format untrusted bundle errors as multiline summaries without duplicate fallback entries
+
+> - **Note:** 2026-12-22, Verified db9638e: multiline untrusted diagnostics, origin-preserving truncation, stale-digest annotations, untruncated /dev/tty prompts, and no duplicate fallback entries
+
+Non-interactive untrusted bundle errors in `src/trust.py` currently join every static shell directive across all `if`/`else` branches and child/external bundles into a single unwrapped `"; "` line, append `fallback_reason` unconditionally at the end of `pending` (because prose descriptions such as `command '...'` or `command substitution '...'` never match raw directive templates in `snap[2]`), do not distinguish newly encountered specs from previously trusted specs whose digest changed, and bury the `'context --trust'` recovery hint behind long inline shell scripts.
+
+#### Scope
+
+- Fix `_format_pending_commands()` in `src/trust.py` so `fallback_reason` is appended only when `pending` (`snap[2]`) is empty (`if not pending and fallback_reason:`), eliminating the duplicate trailing entry in both `_ensure_root_spec_trusted()` and `_prompt_tty_trust()`.
+- Detect whether `str(resolved_spec)` already has a stale digest recorded in `_load_trusted_store()` and annotate previously trusted specs with `modified since last --trust` in both `_ensure_root_spec_trusted()` (`untrusted <name> (<resolved_spec>, modified since last --trust)`) and `_prompt_tty_trust()`, while keeping the `untrusted <name>` prefix intact and omitting the annotation for never-trusted specs.
+- Add a single-line truncation helper in `src/trust.py` for non-interactive error diagnostics (for example, collapsing whitespace runs and capping long directive/reason bodies around ~100-120 characters with `...`) that splits off and preserves any trailing ` (local bundle ...)` or ` (external bundle ...)` origin suffix so the owning bundle label is never truncated away.
+- Reformat `_ensure_root_spec_trusted()` in `src/trust.py` from a single `; `-joined line into a structured multiline diagnostic:
+  1. Header line: `<prog>: untrusted <spec_file.name> (<resolved_spec>[, modified since last --trust]): refusing to execute <compact_reason>`
+  2. Multiline block: `pending shell commands:` followed by `  - <compact_item>` lines (one per directive).
+  3. Standalone final line: `inspect <inspect_target> and run '<trust_cmd>' to trust this file`.
+- Keep directive templates untruncated in interactive `/dev/tty` `[y/N]` confirmation prompts (`_prompt_tty_trust()`) so interactive approval always displays the full command text without hiding trailing shell payloads.
+- Update `tests/test_trust.py` (and `README.md` if trust diagnostic behavior is referenced) to cover multiline formatting, absence of duplicate `fallback_reason` items, empty-snapshot fallback behavior, long-command truncation with preserved `(local/external bundle ...)` origin suffixes, full untruncated `/dev/tty` prompts, and `modified since last --trust` vs never-trusted diagnostics.
+
+#### Acceptance criteria
+
+- `_format_pending_commands()` no longer appends `fallback_reason` when `snap[2]` already contains directive templates, and still returns `[fallback_reason]` when `snap[2]` is empty.
+- Non-interactive untrusted exits print a multiline error with a compact first-line reason, `pending shell commands:` bullet lines (`  - ...`), preserved `(local bundle ...)` / `(external bundle ...)` suffixes on truncated long directives, `modified since last --trust` only when `trusted.json` already contains an older digest for the spec, and a standalone final `inspect ... and run 'context --trust...' to trust this file` line.
+- Interactive `/dev/tty` `[y/N]` prompts display untruncated pending commands without the duplicate trailing `fallback_reason` bullet.
+- `python3 build.py && python3 build.py --check` and `python3 -m unittest discover -s tests` pass cleanly.
+
+---
+
 ### ✅ [DONE] B12: Render symlinks in context --tree without traversing targets
 
 > - **Note:** 2026-12-22, verified: git ls-files and os.walk symlink discovery without target traversal, broken-link detection, AGENTS.md pinning, -x exclusion, budgets, docs, and unit tests
@@ -425,22 +452,7 @@
 
 ---
 
-### ✅ [DONE] F35: Compile self-contained AGENTS.md (--compile) and load compiled context with -f/--file override
-
-> - **Depends on:** `F36 -> F34`, `F39`, `D1 -> F44 -> F45`
-> - **Note:** 2026-11-28
-
-- Bump: `MINOR`
-- Add `context --compile [-f SPEC] [-C DIR]` and `-f, --file FILE` source selection across `src/cli.py`, `src/bundle.py`, `src/includes.py`, and `src/header.py`:
-  - `context --compile [-f SPEC] [-C DIR]`: compile `.context.bundle` (or `SPEC`) into an in-place delimited `<!-- context:compiled ... -->...<!-- /context:compiled -->` block in `AGENTS.md`, preserving all user-authored project instructions outside the block across repeated compilations and recording trust for the compiled spec in `trusted.json`.
-  - Self-contained compiled block: embed both Layer 1 invariant rules and conditional Layer 2 rules (`if role=...`) together with variable/command/file directives inside the compiled block so `AGENTS.md` works both as clean readable Markdown for standalone tools and as a zero-dependency offline bundle source for `context`.
-  - Source resolution & `-f, --file FILE` override: in `build_bundle()` / `cmd_bundle()`, auto-select the compiled block in `AGENTS.md` when present in `Workdir` (without reading `.context.bundle` or querying external packages), falling back to `.context.bundle` otherwise; allow `-f, --file FILE` to explicitly force `.context.bundle`, `AGENTS.md`, or any custom bundle file path.
-  - Deduplicated `file AGENTS.md` expansion: in `read_span()` (`src/includes.py`), strip any `<!-- context:compiled ... -->...<!-- /context:compiled -->` block when reading `AGENTS.md` so `===== $ cat AGENTS.md =====` emits only the user-authored project section (and omits the span if the remaining user section is empty) in both compiled and `.context.bundle` modes.
-  - Document `--compile` and `-f, --file FILE` in `src/header.py` (`--help`), `README.md`, and `AGENTS.md` (replacing stale `{todo_md.files:}` examples in `README.md` and `tests/test_upstream.py`), add unit tests in `tests/test_bundle.py`, `tests/test_includes.py`, and `tests/test_cli.py`, and rebuild `./context` via `python3 build.py`.
-- Compact `AGENTS.md` while documenting the implemented `--compile` and `-f/--file` behavior: keep module entries under `Architecture & Module Boundaries` to concise 1-3 line boundary summaries (trimming the 24-line pass-by-pass / private-helper narrative in `src/bundle.py` and algorithmic notes in `src/tree.py`) and deduplicate `Bundle Output Protocol` against `context -h` and `README.md`.
-
----
-
+- ✅ [DONE] F35: Compile self-contained AGENTS.md (--compile) and load compiled context with -f/--file override — *2026-11-28* · depends: `F36 -> F34`, `F39`, `D1 -> F44 -> F45`
 - ✅ [DONE] F45: Replace bare bundle/rule subcommands with --bundle/--rule and show '{prog} [k=v ...] [FILE ...]' in Commands: — *2026-11-28, Verified --bundle/--rule CLI cutover and {prog} default command prefix in v0.26.0* · depends: `F42`, `F44`
 - ✅ [DONE] F44: Remove hardcoded DEFAULT_RULES_PKG (vitalio/agents-rules) and resolve root targets without hidden package fallback — *2026-11-28, Removed hardcoded DEFAULT_RULES_PKG, resolved root targets via explicit packages/paths or local agents/, disabled intra-package repo-shorthand fallback, passed GIT_TERMINAL_PROMPT=0 and DEVNULL stdin to git clone, updated --list/--init, and tracked local package bundles in trusted.json.* · depends: `D1`, `F43`
 - ✅ [DONE] F43: Remove legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims — *2026-11-28, Removed legacy agents_bundle, .agents_bundle, todo_md, and run_block migration shims across src/, install.sh, README.md, AGENTS.md, and tests/.* · depends: `F42`
