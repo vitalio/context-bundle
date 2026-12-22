@@ -32,7 +32,8 @@ composes cleanly in Unix pipelines.
   spec and every reachable package rule into a delimited `AGENTS.md` block
   that keeps user sections intact and builds role-filtered bundles offline.
 - **Token-budgeted repository file tree (`--tree`):** print a compact tree with
-  `AGENTS.md` pinning, `-x/--exclude` filtering, large/dense file byte sizes,
+  `AGENTS.md` pinning, `<name> -> <target>` symlink rendering (without
+  traversing targets), `-x/--exclude` filtering, large/dense file byte sizes,
   automatic deep-directory collapsing, and total line/byte summaries.
 
 ## Quick Installation
@@ -123,7 +124,7 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | `context --init [--force]` | Create a starter `.context.bundle` in the current directory |
 | `context --trust [opts]` | Trust the current bundle source or revoke/list entries in `${XDG_STATE_HOME:-~/.local/state}/context-bundle/trusted.json` (options: `[DIR]`, `--revoke`, `--list`, `-C DIR`, `-f FILE`) |
 | `context --compile [-f SPEC] [-C DIR]` | Compile `.context.bundle` (or `SPEC`) and its package rules into a delimited block in `AGENTS.md`, keeping user sections; carries trust from a trusted `SPEC` |
-| `context --tree [DIR] [opts]` | Print token-budgeted repository file tree to `stdout` |
+| `context --tree [DIR] [opts]` | Print token-budgeted repository file tree to `stdout` (renders symlinks as `<name> -> <target>`, or `<name> -> <target> (broken)` when dangling, without traversing targets) |
 | `context --update [--check \| --force]` | Self-update `context` from GitHub (`vitalio/context-bundle`) or check for updates |
 | `context --uninstall` | Remove installed `context` binary and package cache (`~/.cache/context-bundle`) |
 

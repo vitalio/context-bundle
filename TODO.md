@@ -1,4 +1,6 @@
-### 🎯 [NEXT] B12: Render symlinks in context --tree without traversing targets
+### 🔎 [REVIEW] B12: Render symlinks in context --tree without traversing targets
+
+> - **Note:** Render file, directory, and broken symlinks in context --tree without traversing or reading targets
 
 `_collect_repo_files()` in `src/tree.py` filters `os.lstat()` entries with `stat.S_ISREG(st.st_mode)` in both the `git ls-files` path and the `os.walk()` fallback path, dropping file and broken symlinks (`stat.S_ISLNK`), while directory symlinks in `os.walk()` land in `dirnames`, are not traversed under `followlinks=False`, and produce no tree nodes.
 

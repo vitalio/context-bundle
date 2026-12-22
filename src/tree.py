@@ -112,9 +112,33 @@ def _matches_ignore(
 
 def _collect_repo_files(root: Path, excluded_set: set[str]) -> tuple[list[str], set[str]]:
     root_str = str(root)
+    real_dirs: dict[str, bool] = {"": True}
+
+    def has_real_ancestors(rel_posix: str) -> bool:
+        if "/" not in rel_posix:
+            return True
+        parent = rel_posix.rsplit("/", 1)[0]
+        cached = real_dirs.get(parent)
+        if cached is not None:
+            return cached
+        cur = ""
+        for part in parent.split("/"):
+            cur = f"{cur}/{part}" if cur else part
+            is_real = real_dirs.get(cur)
+            if is_real is None:
+                try:
+                    is_real = stat.S_ISDIR(os.lstat(os.path.join(root_str, cur)).st_mode)
+                except OSError:
+                    is_real = False
+                real_dirs[cur] = is_real
+            if not is_real:
+                real_dirs[parent] = False
+                return False
+        return True
+
     found_excluded: set[str] = set()
     for ex in excluded_set:
-        if (root / ex).is_dir():
+        if has_real_ancestors(ex) and (root / ex).is_dir():
             found_excluded.add(ex)
 
     try:
@@ -135,13 +159,16 @@ def _collect_repo_files(root: Path, excluded_set: set[str]) -> tuple[list[str], 
                 rel_posix = Path(rel).as_posix()
                 matched_ex = _is_under_excluded(rel_posix, excluded_set)
                 if matched_ex is not None:
-                    found_excluded.add(matched_ex)
+                    if has_real_ancestors(matched_ex):
+                        found_excluded.add(matched_ex)
+                    continue
+                if not has_real_ancestors(rel_posix):
                     continue
                 try:
                     st = os.lstat(os.path.join(root_str, rel_posix))
                 except OSError:
                     continue
-                if stat.S_ISREG(st.st_mode):
+                if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
                     files.append(rel_posix)
             return sorted(set(files)), found_excluded
     except Exception:
@@ -160,19 +187,30 @@ def _collect_repo_files(root: Path, excluded_set: set[str]) -> tuple[list[str], 
             if cand_rel in excluded_set:
                 found_excluded.add(cand_rel)
                 continue
+            try:
+                st = os.lstat(os.path.join(dirpath, d))
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                if not _matches_ignore(d, cand_rel, ignore_patterns, is_dir=True):
+                    files.append(cand_rel)
+                continue
             if _matches_ignore(d, cand_rel, ignore_patterns, is_dir=True):
                 continue
             kept_dirs.append(d)
         dirnames[:] = kept_dirs
         for fn in sorted(filenames):
             rel_p = f"{rel_dir_str}/{fn}" if rel_dir_str else fn
+            if rel_p in excluded_set:
+                found_excluded.add(rel_p)
+                continue
             if _matches_ignore(fn, rel_p, ignore_patterns, is_dir=False):
                 continue
             try:
                 st = os.lstat(os.path.join(dirpath, fn))
             except OSError:
                 continue
-            if stat.S_ISREG(st.st_mode):
+            if stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
                 files.append(rel_p)
     return sorted(set(files)), found_excluded
 
@@ -213,19 +251,30 @@ def _format_file_tag(lines_n: int, is_bin: bool, size: int) -> str:
     return f"({lines_n}L)"
 
 
-def _inspect_file_meta(path: Path | str) -> tuple[int, bool, int]:
+def _inspect_file_meta(path: Path | str) -> tuple[int, bool, int, tuple[str, bool] | None]:
     try:
-        size = os.stat(path).st_size
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            target = os.readlink(path)
+            try:
+                os.stat(path)
+                broken = False
+            except OSError:
+                broken = True
+            return 0, False, 0, (target, broken)
+        if not stat.S_ISREG(st.st_mode):
+            return 0, False, 0, None
+        size = st.st_size
         with open(path, "rb") as f:
             head = f.read(4096)
             if b"\x00" in head:
-                return 0, True, size
+                return 0, True, size, None
             rest = f.read(512 * 1024)
         data = head + rest
         n_lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
-        return n_lines, False, size
+        return n_lines, False, size, None
     except OSError:
-        return 0, False, 0
+        return 0, False, 0, None
 
 
 def build_repo_tree(
@@ -241,7 +290,7 @@ def build_repo_tree(
         if _normalize_exclude_path(x)
     }
     rel_files, active_excluded = _collect_repo_files(root, excluded_input)
-    file_info: dict[str, tuple[int, bool, int]] = {}
+    file_info: dict[str, tuple[int, bool, int, tuple[str, bool] | None]] = {}
     dir_files: dict[str, list[str]] = {"": []}
     dir_subdirs: dict[str, list[str]] = {"": []}
     all_dirs: set[str] = {""}
@@ -341,9 +390,14 @@ def build_repo_tree(
                     out.extend(render_dir(item, child_prefix, collapsed, file_limits))
             elif kind == "file":
                 name = item.rsplit("/", 1)[-1]
-                lines_n, is_bin, sz = file_info[item]
-                tag = _format_file_tag(lines_n, is_bin, sz)
-                out.append(f"{prefix}{conn}{name} {tag}")
+                lines_n, is_bin, sz, link_info = file_info[item]
+                if link_info is not None:
+                    target, is_broken = link_info
+                    suffix = " (broken)" if is_broken else ""
+                    out.append(f"{prefix}{conn}{name} -> {target}{suffix}")
+                else:
+                    tag = _format_file_tag(lines_n, is_bin, sz)
+                    out.append(f"{prefix}{conn}{name} {tag}")
             else:
                 out.append(f"{prefix}{conn}{item}")
         return out

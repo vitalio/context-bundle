@@ -155,7 +155,7 @@ class TestTree(AgentsBundleTestCase):
 
         with (
             mock.patch.object(tree_mod, "_collect_repo_files", new=lambda _r, _e: (rel_files, set())),
-            mock.patch.object(tree_mod, "_inspect_file_meta", new=lambda _p: (25, False, 600)),
+            mock.patch.object(tree_mod, "_inspect_file_meta", new=lambda _p: (25, False, 600, None)),
         ):
             t0 = time.monotonic()
             out_default = tree_mod.build_repo_tree(root_dir=self.tmp, max_lines=160, max_tokens=1600)
@@ -173,6 +173,153 @@ class TestTree(AgentsBundleTestCase):
         self.assertIn("AGENTS.md (25L)", out_default)
         self.assertIn("# Total: 50001 files, 1,250,025 lines", out_default)
         self.assertLessEqual(tree_mod.approx_tokens(out_token_bound), 400)
+
+    def test_tree_renders_symlinks_without_traversing_or_reading_targets(self):
+        from src.tree import build_repo_tree
+
+        ext = self.tmp / "external_data"
+        ext.mkdir()
+        (ext / "secret.txt").write_text("outside\n" * 40, encoding="utf-8")
+        (ext / "big.txt").write_text(("x" * 99 + "\n") * 200, encoding="utf-8")
+        fifo_path = ext / "unopened.fifo"
+        os.mkfifo(fifo_path)
+
+        repo = self.tmp / "sym_repo"
+        (repo / "sub").mkdir(parents=True)
+        (repo / "app.py").write_text("print('hi')\n" * 3, encoding="utf-8")
+        (repo / "sub" / "mod.py").write_text("v = 1\n" * 2, encoding="utf-8")
+
+        os.symlink("app.py", repo / "tracked_file_link.py")
+        os.symlink("../external_data/big.txt", repo / "untracked_file_link.txt")
+        os.symlink(str(fifo_path), repo / "fifo_link")
+        os.symlink("../external_data", repo / "tracked_dir_link")
+        os.symlink("..", repo / "sub" / "cycle_dir_link")
+        os.symlink("missing_tracked.txt", repo / "tracked_broken.txt")
+        os.symlink("../no_such_dir/file.txt", repo / "untracked_broken.txt")
+        os.symlink("self_loop", repo / "self_loop")
+
+        out_walk = build_repo_tree(root_dir=repo)
+        out_walk_ex = build_repo_tree(root_dir=repo, exclude_dirs=["tracked_dir_link"])
+
+        self._git(repo, "init")
+        self._git(
+            repo,
+            "add",
+            "app.py",
+            "sub/mod.py",
+            "tracked_file_link.py",
+            "tracked_dir_link",
+            "tracked_broken.txt",
+        )
+        r_git = self._run([str(SCRIPT), "--tree", str(repo)])
+        self._assert_ok(r_git)
+        r_git_ex = self._run([str(SCRIPT), "--tree", str(repo), "-x", "tracked_dir_link"])
+        self._assert_ok(r_git_ex)
+
+        self.assertEqual(r_git.stdout, out_walk)
+        self.assertEqual(r_git_ex.stdout, out_walk_ex)
+
+        for label in (
+            "tracked_file_link.py -> app.py\n",
+            "untracked_file_link.txt -> ../external_data/big.txt\n",
+            f"fifo_link -> {fifo_path}\n",
+            "tracked_dir_link -> ../external_data\n",
+            "cycle_dir_link -> ..\n",
+            "tracked_broken.txt -> missing_tracked.txt (broken)\n",
+            "untracked_broken.txt -> ../no_such_dir/file.txt (broken)\n",
+            "self_loop -> self_loop (broken)\n",
+            "# Total: 10 files, 5 lines (48 B)\n",
+        ):
+            with self.subTest(label=label.strip()):
+                self.assertIn(label, r_git.stdout)
+
+        self.assertNotIn("secret.txt", r_git.stdout)
+        self.assertNotIn("(0L)", r_git.stdout)
+        self.assertEqual(r_git_ex.stdout.count("tracked_dir_link/ (excluded)\n"), 1)
+        self.assertNotIn("tracked_dir_link ->", r_git_ex.stdout)
+        self.assertIn("# Total: 9 files, 5 lines (48 B)\n", r_git_ex.stdout)
+
+        # Regression: stale cached index entries under a path replaced by a directory symlink
+        swapped = repo / "swapped"
+        swapped.mkdir()
+        (swapped / "secret.txt").write_text("old\n", encoding="utf-8")
+        self._git(repo, "add", "swapped/secret.txt")
+        (swapped / "secret.txt").unlink()
+        swapped.rmdir()
+        os.symlink("../external_data", swapped)
+        r_dirty = self._run([str(SCRIPT), "--tree", str(repo)])
+        self._assert_ok(r_dirty)
+        self.assertIn("swapped -> ../external_data\n", r_dirty.stdout)
+        self.assertNotIn("swapped/", r_dirty.stdout)
+        self.assertNotIn("secret.txt", r_dirty.stdout)
+
+    def test_tree_symlinked_agents_md_pins_survives_ignores_and_marks_collapsed_ancestors(self):
+        from src.tree import build_repo_tree
+
+        shared = self.tmp / "shared_agents.md"
+        shared.write_text("# Shared instructions\n" * 15, encoding="utf-8")
+        ext_ignored = self.tmp / "ext_ignored"
+        ext_ignored.mkdir()
+        (ext_ignored / "ignored.txt").write_text("x\n", encoding="utf-8")
+
+        repo = self.tmp / "agents_sym_repo"
+        nested = repo / "pkg" / "nested"
+        other = repo / "other" / "deep"
+        nested.mkdir(parents=True)
+        other.mkdir(parents=True)
+
+        (repo / ".gitignore").write_text("AGENTS.md\n*.md\nignored_dir/\n", encoding="utf-8")
+        (repo / ".cvsignore").write_text("AGENTS.md notes.md\n", encoding="utf-8")
+        os.symlink(str(shared), repo / "AGENTS.md")
+        os.symlink(str(shared), repo / "notes.md")
+        os.symlink(str(ext_ignored), repo / "ignored_dir")
+        (repo / "a_root.py").write_text("x = 1\n", encoding="utf-8")
+
+        os.symlink("../../../shared_agents.md", nested / "AGENTS.md")
+        (nested / "a_first.py").write_text("a = 1\n", encoding="utf-8")
+        (nested / "b_second.py").write_text("b = 2\n", encoding="utf-8")
+        for idx in range(6):
+            (other / f"f_{idx}.py").write_text("z = 0\n", encoding="utf-8")
+
+        full_tree = build_repo_tree(root_dir=repo)
+        self.assertNotIn("notes.md", full_tree)
+        self.assertNotIn("ignored_dir", full_tree)
+        self.assertIn(f"AGENTS.md -> {shared}\n", full_tree)
+        nested_lines = [ln.strip() for ln in full_tree.splitlines()]
+        ag_idx = next(i for i, ln in enumerate(nested_lines) if "AGENTS.md -> ../../../shared_agents.md" in ln)
+        af_idx = next(i for i, ln in enumerate(nested_lines) if "a_first.py (1L)" in ln)
+        self.assertLess(ag_idx, af_idx)
+
+        stage1_tree = build_repo_tree(root_dir=repo, max_lines=10)
+        self.assertIn("nested/ (3 files, 2L, AGENTS.md)\n", stage1_tree)
+
+        stage3_tree = build_repo_tree(root_dir=repo, max_lines=8)
+        self.assertIn("pkg/ (3 files, 2L, AGENTS.md)\n", stage3_tree)
+        self.assertIn("# Total: 13 files, 13 lines", stage3_tree)
+
+    def test_tree_symlinks_participate_in_line_and_token_budgets(self):
+        from src import tree as tree_mod
+
+        repo = self.tmp / "budget_sym_repo"
+        (repo / "links").mkdir(parents=True)
+        (repo / "deep" / "sub").mkdir(parents=True)
+        (repo / "main.py").write_text("x = 1\n" * 4, encoding="utf-8")
+        for idx in range(12):
+            os.symlink(f"../targets/long_target_name_{idx:02d}.py", repo / "links" / f"link_{idx:02d}.py")
+        for idx in range(8):
+            os.symlink(
+                f"../../targets/very_long_nested_symlink_target_path_{idx:02d}.txt",
+                repo / "deep" / "sub" / f"nested_link_{idx:02d}.txt",
+            )
+
+        out_line_budget = tree_mod.build_repo_tree(root_dir=repo, max_lines=12, max_tokens=1600)
+        self.assertLessEqual(len(out_line_budget.strip().splitlines()), 12)
+        self.assertIn("more files, 0L)", out_line_budget)
+        self.assertIn("# Total: 21 files, 4 lines (24 B)\n", out_line_budget)
+
+        out_tok_budget = tree_mod.build_repo_tree(root_dir=repo, max_lines=100, max_tokens=80)
+        self.assertLessEqual(tree_mod.approx_tokens(out_tok_budget), 80)
+        self.assertIn("# Total: 21 files, 4 lines (24 B)\n", out_tok_budget)
 
 
 if __name__ == "__main__":
