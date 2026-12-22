@@ -344,14 +344,29 @@ def _save_trusted_store(store: dict[str, str]) -> Path:
     return tpath
 
 
+def _has_stale_trust_digest(
+    spec_file: Path,
+    current_digest: str | None = None,
+    *,
+    store: dict[str, str] | None = None,
+) -> bool:
+    entries = store if store is not None else _load_trusted_store()
+    recorded = entries.get(str(spec_file.resolve()))
+    if not recorded:
+        return False
+    return current_digest is None or recorded != current_digest
+
+
 def is_spec_trusted(
     spec_file: Path,
     snapshot: tuple[set[Path], list[str], list[str], str] | None = None,
     trust_state: dict[str, object] | None = None,
+    *,
+    store: dict[str, str] | None = None,
 ) -> bool:
     resolved = str(spec_file.resolve())
-    store = _load_trusted_store()
-    recorded = store.get(resolved)
+    entries = store if store is not None else _load_trusted_store()
+    recorded = entries.get(resolved)
     if not recorded:
         return False
     try:
@@ -377,15 +392,45 @@ def trust_spec_file(
     return resolved, digest
 
 
+_TRUST_ORIGIN_SUFFIX_RE = re.compile(
+    r"(?: \((?:local|external) bundle [^()\"'`\x24;&|<>\r\n]+\)"
+    r"| in (?:local|external) bundle (?:'[^'\r\n]+'|\"[^\"\r\n]+\"))$"
+)
+
+
+def _truncate_trust_diagnostic(text: str, max_len: int = 110) -> str:
+    raw = text.strip()
+    if not raw:
+        return ""
+    suffix = ""
+    body = raw
+    m = _TRUST_ORIGIN_SUFFIX_RE.search(raw)
+    if m is not None and m.start() > 0:
+        body = raw[: m.start()]
+        suffix = " " + " ".join(raw[m.start() :].split())
+    compact_body = " ".join(body.split())
+    if len(compact_body) > max_len:
+        if max_len > 3:
+            compact_body = compact_body[: max_len - 3].rstrip() + "..."
+        else:
+            compact_body = "." * max(0, max_len)
+    return f"{compact_body}{suffix}"
+
+
 def _format_pending_commands(
     spec_file: Path,
     fallback_reason: str,
     prog: str,
     snapshot: tuple[set[Path], list[str], list[str], str] | None = None,
 ) -> list[str]:
-    snap = snapshot if snapshot is not None else _get_spec_trust_snapshot(spec_file, prog=prog)
-    pending = list(snap[2])
-    if fallback_reason and fallback_reason not in pending:
+    if snapshot is not None:
+        pending = list(snapshot[2])
+    else:
+        try:
+            pending = list(_get_spec_trust_snapshot(spec_file, prog=prog)[2])
+        except OSError:
+            pending = []
+    if not pending and fallback_reason:
         pending.append(fallback_reason)
     return pending
 
@@ -395,6 +440,8 @@ def _prompt_tty_trust(
     reason: str,
     prog: str,
     snapshot: tuple[set[Path], list[str], list[str], str] | None = None,
+    *,
+    store: dict[str, str] | None = None,
 ) -> bool:
     tty_override = os.environ.get("CONTEXT_BUNDLE_TTY", "").strip()
     if not tty_override and not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -404,9 +451,14 @@ def _prompt_tty_trust(
         snap = snapshot if snapshot is not None else _get_spec_trust_snapshot(spec_file, prog=prog)
         digest = snap[3]
         pending = _format_pending_commands(spec_file, reason, prog, snapshot=snap)
+        status_note = (
+            " (modified since last --trust)"
+            if _has_stale_trust_digest(spec_file, digest, store=store)
+            else ""
+        )
         cmd_lines = "\n".join(f"  - {item}" for item in pending)
         prompt_msg = (
-            f"{prog}: untrusted {spec_file} requests permission to execute shell commands:\n"
+            f"{prog}: untrusted {spec_file}{status_note} requests permission to execute shell commands:\n"
             f"{cmd_lines}\n"
             f"Trust {spec_file} (sha256:{digest[:12]})? [y/N]: "
         )
@@ -440,14 +492,27 @@ def _ensure_root_spec_trusted(
         )
     except OSError:
         snapshot = None
-    if is_spec_trusted(spec_file, snapshot=snapshot) or _prompt_tty_trust(
-        spec_file, reason, prog, snapshot=snapshot
+    store = _load_trusted_store()
+    if is_spec_trusted(spec_file, snapshot=snapshot, store=store) or _prompt_tty_trust(
+        spec_file, reason, prog, snapshot=snapshot, store=store
     ):
         trust_state["trusted"] = True
         return
     pending = _format_pending_commands(spec_file, reason, prog, snapshot=snapshot)
-    pending_summary = "; ".join(pending)
     resolved_spec = spec_file.resolve()
+    current_digest = snapshot[3] if snapshot is not None else None
+    modified_note = (
+        ", modified since last --trust"
+        if _has_stale_trust_digest(resolved_spec, current_digest, store=store)
+        else ""
+    )
+    compact_reason = _truncate_trust_diagnostic(reason)
+    bullet_lines = "\n".join(f"  - {_truncate_trust_diagnostic(item)}" for item in pending)
+    pending_block = (
+        f"pending shell commands:\n{bullet_lines}\n"
+        if bullet_lines
+        else "pending shell commands:\n"
+    )
     if resolved_spec.parent != Path.cwd().resolve():
         inspect_target = str(resolved_spec)
         trust_cmd = f"{prog} --trust -C {resolved_spec.parent}"
@@ -457,8 +522,9 @@ def _ensure_root_spec_trusted(
     if resolved_spec.name not in (SPEC_FILE_NAME, AGENTS_MD_NAME):
         trust_cmd += f" -f {shlex.quote(str(resolved_spec))}"
     raise SystemExit(
-        f"{prog}: untrusted {spec_file.name} ({resolved_spec}): refusing to execute {reason} "
-        f"(pending shell commands: {pending_summary}); "
+        f"{prog}: untrusted {spec_file.name} ({resolved_spec}{modified_note}): "
+        f"refusing to execute {compact_reason}\n"
+        f"{pending_block}"
         f"inspect {inspect_target} and run '{trust_cmd}' to trust this file"
     )
 

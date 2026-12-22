@@ -1,4 +1,6 @@
-### 🎯 [NEXT] B13: Format untrusted bundle errors as multiline summaries without duplicate fallback entries
+### 🔎 [REVIEW] B13: Format untrusted bundle errors as multiline summaries without duplicate fallback entries
+
+> - **Note:** Formatted untrusted bundle errors as multiline summaries with origin-preserving truncation, stale-digest annotations, and no duplicate fallback bullets
 
 Non-interactive untrusted bundle errors in `src/trust.py` currently join every static shell directive across all `if`/`else` branches and child/external bundles into a single unwrapped `"; "` line, append `fallback_reason` unconditionally at the end of `pending` (because prose descriptions such as `command '...'` or `command substitution '...'` never match raw directive templates in `snap[2]`), do not distinguish newly encountered specs from previously trusted specs whose digest changed, and bury the `'context --trust'` recovery hint behind long inline shell scripts.
 

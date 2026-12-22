@@ -260,8 +260,10 @@ preserving declaration order within each scope):
   command-tree digest to be trusted in
   `${XDG_STATE_HOME:-~/.local/state}/context-bundle/trusted.json` (`0600`) via
   `context --trust`, `context --init`, or interactive `/dev/tty` `[y/N]`
-  confirmation displaying the pending shell commands (failing closed in
-  non-interactive runs while keeping untrusted specs strictly declarative).
+  confirmation displaying the full pending shell commands (failing closed in
+  non-interactive runs with a multiline pending-command summary, flagging specs
+  modified since the last `--trust`, while keeping untrusted specs strictly
+  declarative).
 - `prompt[(system|user | scope=system|user)] <text>` appends text to a Prompt
   fragment (default `"scope": "user"`, failing fast with exit status `2` on
   invalid `scope` values or malformed option lists; CLI `-p` / `--prompt`

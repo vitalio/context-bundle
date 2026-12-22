@@ -956,6 +956,279 @@ class TestTrust(AgentsBundleTestCase):
             self.assertIn(expected_log, tty_bundle_stderr)
         self.assertNotIn("\033[2K", tty_bundle_stderr)
 
+    def test_untrusted_multiline_diagnostics_truncation_tty_and_modified_digest(self):
+        import builtins
+
+        mod = self._load_bundle_module()
+        pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
+        ext_bundles = pkg_dir / "agents"
+        repo = self.tmp / "diag_repo"
+        repo.mkdir()
+        spec = repo / ".context.bundle"
+        resolved_spec = spec.resolve()
+
+        with self.subTest(case="_format_pending_commands omits fallback when non-empty and keeps fallback when empty"):
+            spec.write_text("cmd printf alpha\ncmd printf beta\n", encoding="utf-8")
+            snap = mod._get_spec_trust_snapshot(spec, prog="context")
+            self.assertEqual(
+                mod._format_pending_commands(spec, "command 'printf alpha'", "context", snapshot=snap),
+                ["cmd printf alpha", "cmd printf beta"],
+            )
+            empty_snap = ({resolved_spec}, [], [], "0" * 64)
+            self.assertEqual(
+                mod._format_pending_commands(spec, "command 'printf dynamic'", "context", snapshot=empty_snap),
+                ["command 'printf dynamic'"],
+            )
+            self.assertEqual(
+                mod._format_pending_commands(spec, "", "context", snapshot=empty_snap),
+                [],
+            )
+
+        with self.subTest(case="end-to-end empty static snapshot falls back cleanly to runtime reason"):
+            spec.write_text("let kw=cmd\n{{kw}} printf dynamic_only\n", encoding="utf-8")
+            r_dyn = self._run([str(SCRIPT)], cwd=str(repo))
+            self.assertNotEqual(r_dyn.returncode, 0)
+            dyn_lines = r_dyn.stderr.splitlines()
+            self.assertEqual(
+                dyn_lines,
+                [
+                    f"context: untrusted .context.bundle ({resolved_spec}): refusing to execute command 'printf dynamic_only'",
+                    "pending shell commands:",
+                    "  - command 'printf dynamic_only'",
+                    "inspect .context.bundle and run 'context --trust' to trust this file",
+                ],
+            )
+
+        long_ext_tail = "EXT_TRAILING_MARKER_SHOULD_TRUNCATE_IN_ERROR"
+        long_loc_tail = "LOC_TRAILING_MARKER_SHOULD_TRUNCATE_IN_ERROR"
+        long_root_tail = "ROOT_TRAILING_MARKER_SHOULD_TRUNCATE_IN_ERROR"
+        ext_long_cmd = "printf   '" + ("ext_payload_" * 12) + long_ext_tail + "'"
+        loc_long_cmd = (
+            'printf "fake (local bundle ./decoy.bundle) '
+            + ("loc_payload_" * 12)
+            + long_loc_tail
+            + '"'
+        )
+        root_long_cmd = "printf\t'" + ("root_payload_" * 12) + long_root_tail + "'"
+
+        (ext_bundles / "ext_diag_long.bundle").write_text(
+            f"cmd {ext_long_cmd}\n",
+            encoding="utf-8",
+        )
+        local_child = repo / "child_diag.bundle"
+        local_child.write_text(
+            f"cmd {loc_long_cmd}\n",
+            encoding="utf-8",
+        )
+        sub_let = "let branch_v=" + chr(36) + "(printf branch_sub)"
+        spec.write_text(
+            "bundle vitalio/agents-rules:ext_diag_long\n"
+            "bundle ./child_diag.bundle\n"
+            f"cmd {root_long_cmd}\n"
+            "if role=work\n"
+            f"    {sub_let}\n"
+            "else\n"
+            "    cmd printf else_branch_cmd\n",
+            encoding="utf-8",
+        )
+
+        with self.subTest(case="never-trusted multiline summary truncates long bodies, preserves origin suffixes, and omits duplicate fallback"):
+            r_never = self._run([str(SCRIPT)], cwd=str(repo))
+            self.assertNotEqual(r_never.returncode, 0)
+            lines = r_never.stderr.splitlines()
+            self.assertEqual(len(lines), 8)
+            self.assertTrue(
+                lines[0].startswith(
+                    f"context: untrusted .context.bundle ({resolved_spec}): refusing to execute command "
+                )
+            )
+            self.assertNotIn("modified since last --trust", r_never.stderr)
+            self.assertTrue(lines[0].endswith("..."))
+            self.assertNotIn(long_root_tail, lines[0])
+            self.assertEqual(lines[1], "pending shell commands:")
+
+            bullets = lines[2:7]
+            for b in bullets:
+                self.assertTrue(b.startswith("  - "))
+            self.assertTrue(
+                bullets[0].endswith("... (external bundle vitalio/agents-rules:ext_diag_long)")
+            )
+            self.assertIn("cmd printf 'ext_payload_", bullets[0])
+            self.assertNotIn("   ", bullets[0])
+            self.assertNotIn(long_ext_tail, bullets[0])
+
+            self.assertTrue(bullets[1].endswith("... (local bundle ./child_diag.bundle)"))
+            self.assertIn("(local bundle ./decoy.bundle)", bullets[1])
+            self.assertNotIn(long_loc_tail, bullets[1])
+
+            self.assertTrue(bullets[2].startswith("  - cmd printf 'root_payload_"))
+            self.assertTrue(bullets[2].endswith("..."))
+            self.assertNotIn("\t", bullets[2])
+            self.assertNotIn(long_root_tail, bullets[2])
+
+            self.assertEqual(bullets[3], f"  - {sub_let}")
+            self.assertEqual(bullets[4], "  - cmd printf else_branch_cmd")
+            for b in bullets:
+                self.assertFalse(b.startswith("  - command "))
+
+            self.assertEqual(
+                lines[7],
+                "inspect .context.bundle and run 'context --trust' to trust this file",
+            )
+
+        def run_with_captured_dev_tty(answer: str) -> tuple[int, str, str, str]:
+            real_open = builtins.open
+            tty_writes: list[str] = []
+
+            def fake_open(file, mode="r", *args, **kwargs):
+                if str(file) == "/dev/tty":
+                    if "w" in mode:
+                        buf = io.StringIO()
+                        orig_close = buf.close
+
+                        def capture_close():
+                            tty_writes.append(buf.getvalue())
+                            orig_close()
+
+                        buf.close = capture_close  # type: ignore[method-assign]
+                        return buf
+                    return io.StringIO(answer)
+                return real_open(file, mode, *args, **kwargs)
+
+            tty_stdout = _TtyStringIO()
+            err_buf = io.StringIO()
+            old_cwd = os.getcwd()
+            rc = 0
+            try:
+                os.chdir(repo)
+                with (
+                    mock.patch("builtins.open", side_effect=fake_open),
+                    mock.patch.object(sys, "argv", ["context"]),
+                    mock.patch.object(sys, "stdin", _TtyStringIO("")),
+                    mock.patch.object(sys, "stdout", tty_stdout),
+                    contextlib.redirect_stderr(err_buf),
+                ):
+                    try:
+                        res = mod.main([])
+                        rc = int(res) if isinstance(res, int) else 0
+                    except SystemExit as exc:
+                        if isinstance(exc.code, int):
+                            rc = exc.code
+                        elif exc.code is not None:
+                            err_buf.write(f"{exc.code}\n")
+                            rc = 1
+                    out_val = tty_stdout.getvalue()
+            finally:
+                os.chdir(old_cwd)
+            return rc, out_val, err_buf.getvalue(), "".join(tty_writes)
+
+        with self.subTest(case="interactive /dev/tty prompt keeps full untruncated commands without duplicate fallback"):
+            rc_no, _out_no, err_no, prompt_no = run_with_captured_dev_tty("n\n")
+            self.assertNotEqual(rc_no, 0)
+            self.assertIn(
+                f"context: untrusted {resolved_spec} requests permission to execute shell commands:\n",
+                prompt_no,
+            )
+            self.assertNotIn("modified since last --trust", prompt_no)
+            self.assertIn(long_ext_tail, prompt_no)
+            self.assertIn(long_loc_tail, prompt_no)
+            self.assertIn(long_root_tail, prompt_no)
+            self.assertIn(
+                f"  - cmd {ext_long_cmd} (external bundle vitalio/agents-rules:ext_diag_long)\n",
+                prompt_no,
+            )
+            self.assertIn(
+                f"  - cmd {loc_long_cmd} (local bundle ./child_diag.bundle)\n",
+                prompt_no,
+            )
+            self.assertIn(f"  - cmd {root_long_cmd}\n", prompt_no)
+            self.assertNotIn("  - command ", prompt_no)
+            # Declining falls through to the truncated multiline error
+            self.assertNotIn(long_ext_tail, err_no)
+            self.assertIn("... (external bundle vitalio/agents-rules:ext_diag_long)", err_no)
+
+            rc_yes, out_yes, err_yes, _prompt_yes = run_with_captured_dev_tty("y\n")
+            self.assertEqual(rc_yes, 0, msg=err_yes)
+            self.assertIn(long_root_tail, out_yes)
+
+        with self.subTest(case="stale digest in trusted.json annotates both non-interactive errors and /dev/tty prompts"):
+            spec.write_text("cmd printf updated_after_trust\n", encoding="utf-8")
+            r_mod = self._run([str(SCRIPT)], cwd=str(repo))
+            self.assertNotEqual(r_mod.returncode, 0)
+            mod_lines = r_mod.stderr.splitlines()
+            self.assertEqual(
+                mod_lines,
+                [
+                    f"context: untrusted .context.bundle ({resolved_spec}, modified since last --trust): "
+                    "refusing to execute command 'printf updated_after_trust'",
+                    "pending shell commands:",
+                    "  - cmd printf updated_after_trust",
+                    "inspect .context.bundle and run 'context --trust' to trust this file",
+                ],
+            )
+
+            rc_tty_mod, _out_tm, _err_tm, prompt_mod = run_with_captured_dev_tty("n\n")
+            self.assertNotEqual(rc_tty_mod, 0)
+            self.assertIn(
+                f"context: untrusted {resolved_spec} (modified since last --trust) "
+                "requests permission to execute shell commands:\n",
+                prompt_mod,
+            )
+            self.assertEqual(prompt_mod.count("  - "), 1)
+
+            # Revoking trust removes the digest so subsequent errors omit 'modified since last --trust'
+            r_rev = self._run([str(SCRIPT), "--trust", "--revoke", "-C", str(repo)])
+            self._assert_ok(r_rev)
+            r_after_rev = self._run([str(SCRIPT)], cwd=str(repo))
+            self.assertNotEqual(r_after_rev.returncode, 0)
+            self.assertIn(f"untrusted .context.bundle ({resolved_spec}):", r_after_rev.stderr)
+            self.assertNotIn("modified since last --trust", r_after_rev.stderr)
+
+        with self.subTest(case="custom -f bundle in another directory formats standalone inspect/trust final line and preserves external reason origin"):
+            custom_spec = repo / "custom.bundle"
+            custom_spec.write_text("bundle vitalio/agents-rules:ext_diag_long\n", encoding="utf-8")
+            r_custom = self._run(
+                [str(SCRIPT), "-C", str(repo), "-f", "custom.bundle"],
+                cwd=str(self.tmp),
+            )
+            self.assertNotEqual(r_custom.returncode, 0)
+            c_lines = r_custom.stderr.splitlines()
+            self.assertEqual(len(c_lines), 4)
+            self.assertTrue(
+                c_lines[0].startswith(
+                    f"context: untrusted custom.bundle ({custom_spec.resolve()}): refusing to execute command "
+                )
+            )
+            self.assertTrue(
+                c_lines[0].endswith("... in external bundle 'vitalio/agents-rules:ext_diag_long'")
+            )
+            self.assertEqual(c_lines[1], "pending shell commands:")
+            self.assertTrue(
+                c_lines[2].endswith("... (external bundle vitalio/agents-rules:ext_diag_long)")
+            )
+            self.assertEqual(
+                c_lines[3],
+                f"inspect {custom_spec.resolve()} and run "
+                f"'context --trust -C {repo.resolve()} -f {custom_spec.resolve()}' to trust this file",
+            )
+
+        with self.subTest(case="compiled AGENTS.md reports modified since last --trust only after compiled block changes"):
+            agents = self._write_compiled(mod, "cmd printf compiled_v1\n")
+            env_off = self._offline_env()
+            r_ag_new = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env_off)
+            self.assertNotEqual(r_ag_new.returncode, 0)
+            self.assertIn(f"untrusted AGENTS.md ({agents.resolve()}):", r_ag_new.stderr)
+            self.assertNotIn("modified since last --trust", r_ag_new.stderr)
+
+            self._trust()
+            self._write_compiled(mod, "cmd printf compiled_v2\n")
+            r_ag_mod = self._run([str(SCRIPT), "--plain"], cwd=str(self.tmp), env=env_off)
+            self.assertNotEqual(r_ag_mod.returncode, 0)
+            self.assertIn(
+                f"untrusted AGENTS.md ({agents.resolve()}, modified since last --trust):",
+                r_ag_mod.stderr,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
