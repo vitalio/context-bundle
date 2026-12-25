@@ -1,3 +1,18 @@
+### ✅ [DONE] F56: Run CI on ubuntu-latest only
+
+> - **Note:** 2026-12-25, Review pass: ci.yml test job runs on ubuntu-latest only; release job unchanged; no docs claim macOS CI; build check and 108 tests pass. No release: CI workflow only, no shipped deliverable changed.
+
+- Bump: `PATCH`
+- Affected files/symbols: `.github/workflows/ci.yml` (`jobs.test.strategy.matrix.os`, `jobs.test.runs-on`), `AGENTS.md` / `README.md` only if they state macOS CI coverage.
+- Problem: the `test` job runs on `[ubuntu-latest, macos-latest]`. macOS arm64 runners are frequently not acquired (job waits 15 minutes and fails with "The job was not acquired by Runner"), and a failure on either OS cancels the other and skips the tag-gated `release` job, so releases are blocked by runner capacity rather than by code.
+- Change: run the `test` job on `ubuntu-latest` only (drop the matrix or reduce it to the single Linux entry). The tag-versus-`VERSION` check and the `release` job stay unchanged.
+- Acceptance criteria:
+  - `.github/workflows/ci.yml` contains no `macos-*` runner; the `release` job still has `needs: test` and the `refs/tags/v*` condition.
+  - No documentation claims macOS CI coverage.
+  - Local verification commands of the project pass.
+
+---
+
 ### ✅ [DONE] B13: Format untrusted bundle errors as multiline summaries without duplicate fallback entries
 
 > - **Note:** 2026-12-22, Verified db9638e: multiline untrusted diagnostics, origin-preserving truncation, stale-digest annotations, untruncated /dev/tty prompts, and no duplicate fallback entries
@@ -425,33 +440,7 @@ Non-interactive untrusted bundle errors in `src/trust.py` currently join every s
 
 ---
 
-### ✅ [DONE] F46: Implement root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, and protocol spec
-
-> - **Note:** 2026-11-29, Verified root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, mutable local let rebinding, and docs/protocol.md (v0.28.0)
-
-- Bump: `MINOR`
-- Implement root-only `workdir` and `mount` directives, leading-dot engine builtin variables (`.os`, `.vcs`, `.piped`, `.workdir`, `.dir`), `Bundle-Workdir` / `Bundle-Mount` protocol headers, mutable intra-bundle `let` rebinding, and `docs/protocol.md` per `todo-flow` ADR 0006:
-  - **Leading-dot engine builtin variables (`src/header.py`, `src/rules_engine.py`, `src/bundle.py`)**:
-    - Extend `VAR_NAME_PATTERN` to accept leading-dot engine builtin identifiers (`.[A-Za-z_][A-Za-z0-9_]*` alongside standard identifiers) in `{...}` placeholders and `if` conditions.
-    - Expose `.os`, `.vcs`, `.piped`, `.workdir` (canonical resolved target `Workdir`), and `.dir` (canonical resolved root `.context.bundle` directory `spec_dir`) in `builtin_vars()` (while retaining legacy unprefixed `os`, `vcs`, `piped` fallback during transition so existing cached bundles continue to evaluate cleanly).
-    - Reject `let .<name>=...` and `export .<name>` inside `.bundle` files with a clear error message (`leading-dot builtin variables are read-only`), while allowing explicit CLI overrides (`context .vcs=cvs`, `context .os=macos`) for testing.
-  - **Root-only `workdir <path>` and `mount <path...>` directives (`src/bundle.py`, `src/rules_engine.py`)**:
-    - Allow `workdir <path>` (at most once) and `mount <path...>` (one or more times, accepting space-separated paths per line as well as multiple `mount` lines) strictly inside the root `.context.bundle` (`not in_child_bundle` and `not is_external`); raise `SystemExit` with a clear error if either directive appears in a child or external `.bundle`.
-    - Evaluate `workdir <path>` during Pass 1 (pre-pass): resolve `<path>` relative to `.dir` (`spec_dir`) with `expanduser()`, verify that it exists and is a directory, switch the target `wdir` and `.workdir` to that resolved path, and recompute `.vcs` against the new `.workdir`.
-    - Evaluate all `cmd` directives (including `cmd context --tree`), `file` directives, and extra CLI `FILE` arguments against the resolved target `.workdir` (`wdir`), while resolving local `./` bundle references and `mount` paths relative to `.dir` (`spec_dir`).
-    - Evaluate `mount <path...>`: resolve each path relative to `.dir` (`spec_dir`) with `expanduser()`, verify that each target file or directory exists on disk (raising `SystemExit` if missing), and deduplicate resolved absolute paths in declaration order.
-  - **Mutable local `let` rebinding & `if` condition interpolation (`src/bundle.py`, `src/rules_engine.py`)**:
-    - Freeze `inherited_vars` on entry to each bundle (variables supplied by CLI, `CONTEXT_BUNDLE_VARS`, upstream pipe, or a parent bundle) so any local `let <k>=<v>` where `<k> not in inherited_vars` can be rebound top-to-bottom within the same bundle (e.g. `let cmd=todo` followed by `if ... let cmd=todo -C ...`) while preserving caller override precedence.
-    - Interpolate `{var:default}` placeholders in `eval_if_condition()` tokens via `_render_rule_vars()` before comparing `key=val` / `key!=val` (so `if todo_md.dir!= todo_md.dir!={.workdir:}` compares resolved paths).
-  - **Strict `Bundle-*` system headers & producer header namespacing (`src/upstream.py`, `src/bundle.py`)**:
-    - In `parse_stdin_pipe()`, read `Bundle-Workdir` (with fallback to legacy `Workdir` on stdin) as `result.workdir`, ignore any incoming `Bundle-Mount` on stdin, and unconditionally namespace every non-`Bundle-*` producer header (including `Dir` or `Workdir`) into `<owner>.<repo>.<key>` and `<repo>.<key>`.
-    - In output preamble assembly (`_assemble_bundle()`), emit `Bundle-Workdir: <wdir>` (and `Workdir: <wdir>` for backward compatibility with raw consumers) plus `Bundle-Mount: <abs_path_1>, <abs_path_2>, ...` when `mount` directives are present.
-  - **Protocol specification (`docs/protocol.md`, `src/header.py`, `README.md`, `AGENTS.md`)**:
-    - Publish the standalone `context-bundle-protocol` v1 specification in `docs/protocol.md` covering `Bundle-*` system headers (`Bundle-Protocol`, `Bundle-Name`, `Bundle-Command`, `Bundle-Boundary`, `Bundle-Workdir`, `Bundle-Mount`), producer header namespacing, `.var` engine builtins, root `workdir`/`mount` directives, and typed fragment markers (`rule`, `file`, `cmd`, `prompt`).
-    - Update `src/header.py` (`--help`), `README.md`, `AGENTS.md`, and unit tests in `tests/test_bundle.py`, `tests/test_rules_engine.py`, `tests/test_upstream.py`, and `tests/test_cli.py`.
-
----
-
+- ✅ [DONE] F46: Implement root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, and protocol spec — *2026-11-29, Verified root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, mutable local let rebinding, and docs/protocol.md (v0.28.0)*
 - ✅ [DONE] F35: Compile self-contained AGENTS.md (--compile) and load compiled context with -f/--file override — *2026-11-28* · depends: `F36 -> F34`, `F39`, `D1 -> F44 -> F45`
 - ✅ [DONE] F45: Replace bare bundle/rule subcommands with --bundle/--rule and show '{prog} [k=v ...] [FILE ...]' in Commands: — *2026-11-28, Verified --bundle/--rule CLI cutover and {prog} default command prefix in v0.26.0* · depends: `F42`, `F44`
 - ✅ [DONE] F44: Remove hardcoded DEFAULT_RULES_PKG (vitalio/agents-rules) and resolve root targets without hidden package fallback — *2026-11-28, Removed hardcoded DEFAULT_RULES_PKG, resolved root targets via explicit packages/paths or local agents/, disabled intra-package repo-shorthand fallback, passed GIT_TERMINAL_PROMPT=0 and DEVNULL stdin to git clone, updated --list/--init, and tracked local package bundles in trusted.json.* · depends: `D1`, `F43`
