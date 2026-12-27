@@ -1,3 +1,18 @@
+### ✅ [DONE] L3: Review AGENTS.md: remove implementation details
+
+> - **Note:** 2026-12-27, Review passed: AGENTS.md reduced to philosophy, invariants, boundaries and verification; build, 108 tests and todo --check pass. No release: only AGENTS.md and backlog changed.
+
+Problem: AGENTS.md of this repository contains implementation details (source files, modules, functions, step-by-step behavior) that go stale on refactors and duplicate code, README and help text.
+
+Outcome: AGENTS.md holds only what belongs in project agent guidance under the current authoring rules for such files: philosophy, invariants, negative constraints, boundaries and verification. Rationale that is removed stays available elsewhere in the repository in the form the project planner chooses, and no invariant is lost.
+
+Acceptance criteria:
+- AGENTS.md has no implementation inventories or walk-throughs.
+- Nothing needed to work correctly on the project is lost.
+- The repository verification commands and todo --check pass.
+
+---
+
 ### ✅ [DONE] F56: Run CI on ubuntu-latest only
 
 > - **Note:** 2026-12-25, Review pass: ci.yml test job runs on ubuntu-latest only; release job unchanged; no docs claim macOS CI; build check and 108 tests pass. No release: CI workflow only, no shipped deliverable changed.
@@ -418,28 +433,7 @@ Non-interactive untrusted bundle errors in `src/trust.py` currently join every s
 
 ---
 
-### ✅ [DONE] F47: Support repeatable -b/--bundle CLI loading with stdin piping, -f overlay mode, and relative URL imports
-
-> - **Note:** 2026-11-30, Verified repeatable -b/--bundle CLI loading in any position, piped stdin support, -f overlay mode with trust separation, and relative URL imports via urljoin.
-
-- Bump: `MINOR`
-- Extend `-b` / `--bundle <target>` to support loading one or more bundles (package `<owner>/<repo>[@ref][:<name>]`, local path, or `http(s)://` / `file://` URL) from the CLI in any argument position, both standalone (without `.context.bundle`) and overlaid on top of an explicit `-f` / `--file <FILE>` bundle source, while reading piped `stdin`:
-  - **Repeatable `-b` / `--bundle <target>` CLI option (`src/cli.py`, `src/bundle.py`, `src/header.py`)**:
-    - Route `-b` and `--bundle <target>` through `cmd_bundle()` as a repeatable option accepted anywhere in the `context` argument list (removing the `args[0] == "--bundle"` special case in `src/cli.py` while keeping usage errors when `-b` / `--bundle` is missing its `<target>` argument or receives an option flag `--*` as target).
-    - **Standalone / override mode (one or more `-b` / `--bundle <target>`, no `-f` / `--file`)**: ignore any local `.context.bundle` or compiled `AGENTS.md` in `Workdir` and assemble the bundle solely from the synthetic root spec consisting of `bundle <target>` lines in CLI declaration order, with `spec_file = None` and root `chain = []` so top-level fragments preserve `chain: ["<target>"]`.
-    - **Overlay / append mode (`-f` / `--file <FILE>` combined with one or more `-b` / `--bundle <target>`)**: load the base spec from `<FILE>` (`.context.bundle`, compiled `AGENTS.md` block with its package overlay, or custom `.bundle` file, preserving root `workdir` / `mount` directives, `spec_file`, and root `.context.bundle` chain label) and append the CLI `bundle <target>` directives after the base spec content.
-  - **Piped `stdin` support with `-b` / `--bundle` (`src/bundle.py`)**:
-    - Remove the `bundle_target is None` gate around `sys.stdin` reading in `cmd_bundle()` so `-b` / `--bundle` reads piped `stdin` (`context-bundle-protocol` upstream bundles, `Key: Value` preamble headers, task IDs, and prompt text, setting `.piped=1` and failing with exit code `2` on empty FIFO stdin) identically to default `context` invocation.
-  - **Trust semantics for CLI `-b` / `--bundle` targets (`src/bundle.py`)**:
-    - Treat `cmd`, `let x=$(...)`, and `file $(...)` inside bundles explicitly requested via CLI `-b` / `--bundle <target>` as trusted by explicit user CLI invocation (both in standalone `--bundle` mode and for the appended CLI `--bundle` directives in `-f <FILE> --bundle <target>` overlay mode, while still requiring `<FILE>` itself to be trusted if `<FILE>` or its own nested bundles contain shell commands).
-  - **Relative target resolution inside URL bundles (`src/rules_engine.py`, `src/bundle.py`)**:
-    - When a bundle is loaded from a URL (`http://`, `https://`, `file://`), propagate its base URL directory as `default_pkg` (or URL base context) so relative `rule` and `bundle` directives inside that URL bundle (such as `rule ./foo.md`, `rule foo`, or `bundle ./sub.bundle` without an explicit `<owner>/<repo>:` prefix) resolve relative to the parent bundle URL (appending `.md` / `.bundle` when omitted) via `urllib.parse.urljoin`.
-  - **Help, documentation & tests (`src/header.py`, `README.md`, `AGENTS.md`, `tests/test_cli.py`, `tests/test_bundle.py`)**:
-    - Update `HELP_USAGE`, `HELP_SECTIONS`, `README.md`, and `AGENTS.md` to document repeatable `-b, --bundle <target>`, `stdin` piping with `--bundle`, and `-f <FILE> --bundle <target>` overlay mode.
-    - Add unit tests in `tests/test_cli.py` and `tests/test_bundle.py` covering repeatable `-b` / `--bundle` (package, local path, URL), piped `stdin` (upstream bundle, prompt, and `Key: Value` headers) with `--bundle`, `-f .context.bundle --bundle <url>` and `-f AGENTS.md --bundle <url>` overlay mode (including trust separation between untrusted base `-f` and trusted CLI `--bundle`), and relative `rule` / `bundle` imports inside URL bundles.
-
----
-
+- ✅ [DONE] F47: Support repeatable -b/--bundle CLI loading with stdin piping, -f overlay mode, and relative URL imports — *2026-11-30, Verified repeatable -b/--bundle CLI loading in any position, piped stdin support, -f overlay mode with trust separation, and relative URL imports via urljoin.*
 - ✅ [DONE] F46: Implement root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, and protocol spec — *2026-11-29, Verified root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, mutable local let rebinding, and docs/protocol.md (v0.28.0)*
 - ✅ [DONE] F35: Compile self-contained AGENTS.md (--compile) and load compiled context with -f/--file override — *2026-11-28* · depends: `F36 -> F34`, `F39`, `D1 -> F44 -> F45`
 - ✅ [DONE] F45: Replace bare bundle/rule subcommands with --bundle/--rule and show '{prog} [k=v ...] [FILE ...]' in Commands: — *2026-11-28, Verified --bundle/--rule CLI cutover and {prog} default command prefix in v0.26.0* · depends: `F42`, `F44`
