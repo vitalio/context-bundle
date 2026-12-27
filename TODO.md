@@ -1,4 +1,6 @@
-### 🎯 [NEXT] L3: Review AGENTS.md: remove implementation details
+### 🔎 [REVIEW] L3: Review AGENTS.md: remove implementation details
+
+> - **Note:** Trimmed AGENTS.md to philosophy, invariants, boundaries and verification
 
 Problem: AGENTS.md of this repository contains implementation details (source files, modules, functions, step-by-step behavior) that go stale on refactors and duplicate code, README and help text.
 
