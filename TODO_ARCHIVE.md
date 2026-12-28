@@ -1,3 +1,24 @@
+### ✅ [DONE] B14: Exit quietly with status 141 when stdout is closed early
+
+> - **Note:** 2026-12-28, Review passed: exits 141 with empty stderr on closed stdout (write and flush paths); build, build --check and 114 tests pass; other write errors stay non-zero
+
+Problem: Python ignores SIGPIPE, so EPIPE on stdout surfaces as an exception with no handler in `src/cli.py`. Output larger than the pipe buffer fails inside `sys.stdout.write(body)` in `cmd_bundle` (`src/bundle.py`) with a `BrokenPipeError` traceback and status 1; small output fails during the final interpreter flush with `Exception ignored ... BrokenPipeError` and status 120 (reproduced with `context --tree | true`). The traceback hides the real error from the reader.
+
+Outcome: when stdout is closed early, `context` stops writing, prints nothing to stderr, and exits with status 141 (128 + SIGPIPE, as standard tools do). The `__main__` entry in `src/cli.py` wraps `main()` and an explicit `sys.stdout.flush()` in one `except BrokenPipeError` handler, then redirects fd 1 to `/dev/null` so the exit-time flush stays silent; `main()` itself is unchanged for in-process tests. Only `BrokenPipeError` is handled; SIGPIPE stays ignored so network writes keep clear errors.
+
+Affected: `src/cli.py`, rebuilt `context`, `tests/test_cli.py`.
+
+Acceptance criteria:
+- With stdout closed before or during writing, `context` exits with status 141 and empty stderr, both for small output (`-h`, flush path) and for output larger than 64 KiB (write path).
+- A normal pipe into a full reader is unchanged.
+- Other stdout write errors (for example `> /dev/full`) still exit non-zero.
+- A test in `tests/test_cli.py` runs a real subprocess (`subprocess.Popen`, not the in-process `_run`) whose stdout pipe read end is closed before start, covering both cases deterministically.
+- `python3 build.py && python3 build.py --check` and `python3 -m unittest discover -s tests` pass.
+
+- Bump: PATCH
+
+---
+
 ### ✅ [DONE] F59: Isolated state directory and non-interactive trust check for embedding launchers
 
 > - **Note:** 2026-12-28, review passed: state dir override and trust --check verified; build and tests pass
@@ -427,16 +448,7 @@ Non-interactive untrusted bundle errors in `src/trust.py` currently join every s
 
 ---
 
-### ❌ [CANCELED] B5: Support -C/--dir flag together with --list/-l
-
-> - **Note:** 2026-12-14, Merged into B4
-
-- Problem: running 'context -C <dir> --list' fails with 'context: unknown option: --list', and 'context --list -C <dir>' fails with 'context: usage: context --list [package]'.
-- Context: '--list' subcommand parser currently rejects '-C'/'--dir' before or after '--list'.
-- Impact: callers inspecting local agents/ and .context.bundle from another working directory cannot pass '-C <dir>' to '--list'.
-
----
-
+- ❌ [CANCELED] B5: Support -C/--dir flag together with --list/-l — *2026-12-14, Merged into B4*
 - ✅ [DONE] F49: Add root-only header directive, if/elif condition syntax (|, and/or, key/!key), wire-only protocol.md, and trust gating — *2026-12-14, verified: root-only header directive, 3-tier header taxonomy, upgraded if/elif condition syntax (|, and/or, unary key/!key), wire-only docs/protocol.md, trust gating, and unit tests*
 - ✅ [DONE] F48: Resolve claimed upstream rules in collect_directive_items before _resolve_package_dir fallback — *2026-11-30, Verified direct resolution of claimed upstream rules from upstream_rules in collect_directive_items() before _resolve_package_dir() fallback, with unit test coverage in tests/test_upstream.py and tests/test_bundle.py*
 - ✅ [DONE] F47: Support repeatable -b/--bundle CLI loading with stdin piping, -f overlay mode, and relative URL imports — *2026-11-30, Verified repeatable -b/--bundle CLI loading in any position, piped stdin support, -f overlay mode with trust separation, and relative URL imports via urljoin.*
