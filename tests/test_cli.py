@@ -131,6 +131,47 @@ class TestCLI(AgentsBundleTestCase):
             self._assert_ok(r_smoke)
             self.assertEqual(r_smoke.stdout.strip(), f"context {ver}")
 
+    def _run_with_closed_stdout(self, argv, cwd):
+        r_fd, w_fd = os.pipe()
+        os.close(r_fd)
+        try:
+            with subprocess.Popen(
+                [str(SCRIPT), *argv], cwd=cwd, stdout=w_fd, stderr=subprocess.PIPE, text=True
+            ) as proc:
+                os.close(w_fd)
+                w_fd = -1
+                _, err = proc.communicate(timeout=60)
+        finally:
+            if w_fd >= 0:
+                os.close(w_fd)
+        return proc.returncode, err
+
+    def test_closed_stdout_exits_141_without_stderr(self):
+        (self.tmp / "big.txt").write_text("line of text\n" * 8000, encoding="utf-8")
+        (self.tmp / "big.bundle").write_text("file big.txt\n", encoding="utf-8")
+        r_full = self._run_subprocess([SCRIPT, "-f", "big.bundle"], cwd=self.tmp)
+        self._assert_ok(r_full)
+        self.assertGreater(len(r_full.stdout.encode("utf-8")), 64 * 1024)
+        cases = {
+            "small output, flush path": ["--version"],
+            "help output": ["-h"],
+            "large output, write path": ["-f", "big.bundle"],
+        }
+        for case, argv in cases.items():
+            with self.subTest(case=case):
+                rc, err = self._run_with_closed_stdout(argv, self.tmp)
+                self.assertEqual(err, "")
+                self.assertEqual(rc, 141)
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "requires /dev/full")
+    def test_stdout_write_error_other_than_broken_pipe_fails(self):
+        with open("/dev/full", "w", encoding="utf-8") as full, subprocess.Popen(
+            [str(SCRIPT), "--version"], cwd=self.tmp, stdout=full, stderr=subprocess.PIPE, text=True
+        ) as proc:
+            _, err = proc.communicate(timeout=60)
+        self.assertNotIn(proc.returncode, (0, 141), msg=err)
+        self.assertIn("Errno 28", err)
+
     def test_help_width_and_column_alignment(self):
         for flag in ("-h", "--help"):
             with self.subTest(flag=flag):

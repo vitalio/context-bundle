@@ -1,4 +1,6 @@
-### 🎯 [NEXT] B14: Exit quietly with status 141 when stdout is closed early
+### 🔎 [REVIEW] B14: Exit quietly with status 141 when stdout is closed early
+
+> - **Note:** Script entry exits 141 with empty stderr on BrokenPipeError for both write and flush paths; subprocess tests cover closed pipe and /dev/full
 
 Problem: Python ignores SIGPIPE, so EPIPE on stdout surfaces as an exception with no handler in `src/cli.py`. Output larger than the pipe buffer fails inside `sys.stdout.write(body)` in `cmd_bundle` (`src/bundle.py`) with a `BrokenPipeError` traceback and status 1; small output fails during the final interpreter flush with `Exception ignored ... BrokenPipeError` and status 120 (reproduced with `context --tree | true`). The traceback hides the real error from the reader.
 

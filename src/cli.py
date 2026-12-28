@@ -435,5 +435,28 @@ def main(argv: list[str] | None = None) -> int:
     return cmd_bundle(args)
 
 
+_EXIT_BROKEN_PIPE = 141  # 128 + SIGPIPE, as reported by tools killed by the signal
+
+
+def _run_entry() -> int:
+    """Run main() as the script entry point, exiting quietly when stdout closes early.
+
+    Python ignores SIGPIPE, so a closed stdout surfaces as BrokenPipeError either
+    while writing or at the final flush. Both are handled here, and fd 1 is then
+    pointed at /dev/null so the interpreter's exit-time flush stays silent.
+    """
+    try:
+        rc = main()
+        sys.stdout.flush()
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
+        return _EXIT_BROKEN_PIPE
+    return rc
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_run_entry())

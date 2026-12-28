@@ -116,7 +116,7 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 
 | Command | Description |
 | :--- | :--- |
-| `context [-f FILE] [-b TARGET ...] [k=v ...] [-p TEXT] [FILE ...]` | Build context bundle from the compiled `AGENTS.md` block, `.context.bundle`, or `-b`/`--bundle` targets to `stdout` (`stdin`: `Key: Value` preamble, task ID, or prompt; sets `.piped=1` on prompt; empty piped `stdin` exits `2`) |
+| `context [-f FILE] [-b TARGET ...] [k=v ...] [-p TEXT] [FILE ...]` | Build context bundle from the compiled `AGENTS.md` block, `.context.bundle`, or `-b`/`--bundle` targets to `stdout` (`stdin`: `Key: Value` preamble, task ID, or prompt; sets `.piped=1` on prompt; empty piped `stdin` exits `2`; a `stdout` closed early by the reader exits `141` without diagnostics) |
 | `context -b, --bundle <target> [k=v]` | Load one or more bundles (`<owner>/<repo>[@ref][:<name>]`, `./path`, or URL; repeatable; standalone without `.context.bundle` or appended after `-f FILE`; reads piped `stdin`) |
 | `context --rule <pkg>[:<name...>] [k=v]` | Render one or more rules from `agents/` (`<owner>/<repo>[@ref][:<name\|path>]`, `./path`, or URL) to `stdout` |
 | `context --list \| -l [pkg]` | List bundles, rules, and built-in variables (default: local `agents/` and `.context.bundle`) |
