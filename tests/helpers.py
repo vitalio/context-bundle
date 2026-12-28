@@ -103,7 +103,13 @@ class AgentsBundleTestCase(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="ab_test_"))
         self._saved_env = {
             k: os.environ.pop(k, None)
-            for k in ("CONTEXT_BUNDLE_VARS", "CONTEXT_BUNDLE_PLAIN", "XDG_STATE_HOME", "CONTEXT_BUNDLE_TTY")
+            for k in (
+                "CONTEXT_BUNDLE_VARS",
+                "CONTEXT_BUNDLE_PLAIN",
+                "XDG_STATE_HOME",
+                "CONTEXT_BUNDLE_STATE_DIR",
+                "CONTEXT_BUNDLE_TTY",
+            )
         }
         pkg_dir = self.tmp / "offline_rules_pkg"
         assert self._offline_pkg_template is not None

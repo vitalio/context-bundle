@@ -1,4 +1,6 @@
-### 🎯 [NEXT] F59: Isolated state directory and non-interactive trust check for embedding launchers
+### 🔎 [REVIEW] F59: Isolated state directory and non-interactive trust check for embedding launchers
+
+> - **Note:** CONTEXT_BUNDLE_STATE_DIR override and --trust --check mode with docs and tests
 
 Problem: a launcher that ships a pinned copy of `context` next to its own code needs to keep that copy's trust store apart from the user's global `context` install. Today the state directory (`trusted.json`) can only be moved through `XDG_STATE_HOME`, which the launcher cannot change because bundle shell commands inherit it and derive their own state paths from it. The launcher also needs to detect an untrusted bundle before it starts a pipeline rather than relying on the mid-pipe failure.
 

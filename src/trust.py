@@ -529,48 +529,106 @@ def _ensure_root_spec_trusted(
     )
 
 
-def cmd_trust(argv: list[str] | None = None) -> int:
-    prog = prog_name()
-    args = list(argv or [])
-    revoke = False
-    list_mode = False
+class _TrustUsageError(Exception):
+    pass
+
+
+_TRUST_MODE_FLAGS = {"--revoke": "revoke", "--list": "list", "-l": "list", "--check": "check"}
+
+
+def _parse_trust_args(args: list[str], prog: str) -> tuple[str, Path | None, Path | None]:
+    usage_msg = (
+        f"{prog}: usage: {prog} --trust [DIR] [--check | --revoke | --list] [-C DIR] [-f FILE]"
+    )
+    modes: set[str] = set()
     work_dir: Path | None = None
     spec_path: Path | None = None
-    usage_msg = f"{prog}: usage: {prog} --trust [DIR] [--revoke | --list] [-C DIR] [-f FILE]"
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--revoke":
-            revoke = True
-            i += 1
-        elif a in ("--list", "-l"):
-            list_mode = True
+        if a in _TRUST_MODE_FLAGS:
+            modes.add(_TRUST_MODE_FLAGS[a])
             i += 1
         elif a in ("-C", "--dir"):
             if i + 1 >= len(args):
-                raise SystemExit(f"{prog}: {a} requires a directory path")
+                raise _TrustUsageError(f"{prog}: {a} requires a directory path")
             work_dir = Path(args[i + 1]).expanduser()
             i += 2
         elif a in ("-f", "--file"):
             if i + 1 >= len(args):
-                raise SystemExit(f"{prog}: {a} requires a file path")
+                raise _TrustUsageError(f"{prog}: {a} requires a file path")
             spec_path = Path(args[i + 1])
             i += 2
         elif not a.startswith("-") and work_dir is None:
             work_dir = Path(a).expanduser()
             i += 1
         else:
-            raise SystemExit(usage_msg)
-    if revoke and list_mode:
-        raise SystemExit(usage_msg)
-    if list_mode:
-        store = _load_trusted_store()
-        if not store:
-            sys.stdout.write(f"No trusted {SPEC_FILE_NAME} files in {trust_file_path()}\n")
-            return 0
-        for rpath, digest in sorted(store.items()):
-            sys.stdout.write(f"{digest}  {rpath}\n")
+            raise _TrustUsageError(usage_msg)
+    if len(modes) > 1:
+        raise _TrustUsageError(usage_msg)
+    return (next(iter(modes)) if modes else "trust"), work_dir, spec_path
+
+
+def _trust_list(prog: str) -> int:
+    tpath = trust_file_path()
+    store = _load_trusted_store()
+    count = len(store)
+    note = (
+        f"{count} {'entry' if count == 1 else 'entries'}"
+        if store
+        else f"no trusted {SPEC_FILE_NAME} files"
+    )
+    sys.stderr.write(f"{prog}: trust store {tpath} ({note})\n")
+    for rpath, digest in sorted(store.items()):
+        sys.stdout.write(f"{digest}  {rpath}\n")
+    return 0
+
+
+def _trust_check(spec_file: Path, prog: str) -> int:
+    """Report trust of ``spec_file`` via exit status without prompting or writing."""
+    resolved = spec_file.resolve()
+    overlay = _open_compiled_overlay(_compiled_block_of(spec_file))
+    try:
+        snapshot = _get_spec_trust_snapshot(spec_file, prog=prog)
+    except OSError as exc:
+        sys.stderr.write(f"{prog}: cannot read {resolved}: {exc}\n")
+        return 2
+    finally:
+        _close_compiled_overlay(overlay)
+    _local_files, external_templates, pending_commands, digest = snapshot
+    if not pending_commands and not external_templates:
+        sys.stderr.write(f"{prog}: no shell commands in {resolved}\n")
         return 0
+    try:
+        trust_file_path()
+    except SystemExit as exc:
+        sys.stderr.write(f"{exc.code}\n")
+        return 2
+    store = _load_trusted_store()
+    if is_spec_trusted(spec_file, snapshot=snapshot, store=store):
+        sys.stderr.write(f"{prog}: trusted {resolved} (sha256:{digest})\n")
+        return 0
+    note = (
+        " (modified since last --trust)"
+        if _has_stale_trust_digest(resolved, digest, store=store)
+        else ""
+    )
+    sys.stderr.write(f"{prog}: untrusted {resolved}{note}\n")
+    return 1
+
+
+def cmd_trust(argv: list[str] | None = None) -> int:
+    prog = prog_name()
+    args = list(argv or [])
+    try:
+        mode, work_dir, spec_path = _parse_trust_args(args, prog)
+    except _TrustUsageError as exc:
+        if "--check" in args:
+            sys.stderr.write(f"{exc}\n")
+            return 2
+        raise SystemExit(str(exc))
+    if mode == "list":
+        return _trust_list(prog)
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
     found = (
         (_resolve_spec_path(wdir, spec_path, prog), None)
@@ -578,7 +636,12 @@ def cmd_trust(argv: list[str] | None = None) -> int:
         else _default_spec_file(wdir)
     )
     spec_file = found[0] if found is not None else None
-    if revoke:
+    if mode == "check":
+        if spec_file is None:
+            sys.stderr.write(f"{prog}: {SPEC_FILE_NAME} not found in {wdir}\n")
+            return 2
+        return _trust_check(spec_file, prog)
+    if mode == "revoke":
         store = _load_trusted_store()
         candidates = (
             [str(spec_file.resolve())]

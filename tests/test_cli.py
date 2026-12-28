@@ -430,7 +430,8 @@ class TestCLI(AgentsBundleTestCase):
         with self.subTest(case="empty trust list before trusting"):
             r_empty = self._run([str(SCRIPT), "--trust", "--list"])
             self._assert_ok(r_empty)
-            self.assertIn("No trusted .context.bundle files", r_empty.stdout)
+            self.assertEqual(r_empty.stdout, "")
+            self.assertIn("no trusted .context.bundle files", r_empty.stderr)
 
         spec.write_text("cmd echo trusted_hello\n", encoding="utf-8")
         expected_sha = hashlib.sha256(spec.read_bytes()).hexdigest()

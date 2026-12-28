@@ -91,8 +91,8 @@ HELP_SECTIONS = (
             ("--init [--force]", "Create a starter .context.bundle in the current directory"),
             (
                 "--trust [opts]",
-                "Trust the current bundle source or revoke/list entries in {trust_file} "
-                "(options: [DIR], --revoke, --list, -C DIR, -f FILE)",
+                "Trust the current bundle source or check/revoke/list entries in {trust_file} "
+                "(options: [DIR], --check, --revoke, --list, -C DIR, -f FILE)",
             ),
             (
                 "--update [--check | --force]",
@@ -127,13 +127,21 @@ HELP_SECTIONS = (
             ("-x, --exclude DIR", "Exclude directory name in --tree (repeatable)"),
             ("--max-lines N", "Maximum output lines for --tree (default: 160)"),
             ("--max-tokens N", "Approximate token budget for --tree (default: 1600)"),
-            ("--check", "Check if a newer version is available without installing (with --update)"),
+            (
+                "--check",
+                "Check for a newer version without installing (with --update), or report "
+                "trust without prompting or writing (with --trust; exit 0 trusted or no shell "
+                "commands, 1 untrusted or modified, 2 usage error or missing spec)",
+            ),
             (
                 "--force",
                 "Overwrite existing .context.bundle (--init) or force reinstall (--update)",
             ),
             ("--revoke", "Revoke trust for the current bundle source (with --trust)"),
-            ("-l, --list", "List bundles/rules, or list trusted specs (with --trust)"),
+            (
+                "-l, --list",
+                "List bundles/rules, or list trusted specs (with --trust; store path on stderr)",
+            ),
             ("-V, --version", "Print version and exit 0"),
             ("-h, --help", "Print this usage and exit 0"),
         ),
@@ -241,7 +249,16 @@ HELP_SECTIONS = (
                 "Use a local package checkout instead of the cache",
             ),
             ("CONTEXT_BUNDLE_CACHE_DIR", "Override the cache directory"),
-            ("XDG_STATE_HOME", "Base directory for context-bundle/trusted.json (default: ~/.local/state)"),
+            (
+                "CONTEXT_BUNDLE_STATE_DIR",
+                "Override the state directory holding trusted.json (absolute path; not passed "
+                "on to bundle commands as XDG_STATE_HOME)",
+            ),
+            (
+                "XDG_STATE_HOME",
+                "Base directory for context-bundle/trusted.json without "
+                "CONTEXT_BUNDLE_STATE_DIR (default: ~/.local/state)",
+            ),
             ("CONTEXT_BUNDLE_SHELL", "Override the shell executable used for cmd directives"),
             ("CONTEXT_BUNDLE_UPDATE_URL", "Override the remote script URL for --update"),
         ),
@@ -267,14 +284,30 @@ def cache_dir_path() -> Path:
     return base / "context-bundle"
 
 
-def state_dir_path() -> Path:
+STATE_DIR_ENV = "CONTEXT_BUNDLE_STATE_DIR"
+
+
+def state_dir_path(strict: bool = True) -> Path:
+    """Resolve the state directory: override > $XDG_STATE_HOME > ~/.local/state.
+
+    A relative override raises SystemExit when ``strict`` (store access);
+    non-strict callers (help rendering) get the unvalidated path.
+    """
+    override = os.environ.get(STATE_DIR_ENV, "").strip()
+    if override:
+        path = Path(override).expanduser()
+        if strict and not path.is_absolute():
+            raise SystemExit(
+                f"{prog_name()}: {STATE_DIR_ENV} must be an absolute path, got {override!r}"
+            )
+        return path
     xdg = os.environ.get("XDG_STATE_HOME", "").strip()
     base = Path(xdg).expanduser() if xdg else (Path.home() / ".local" / "state")
     return base / "context-bundle"
 
 
-def trust_file_path() -> Path:
-    return state_dir_path() / "trusted.json"
+def trust_file_path(strict: bool = True) -> Path:
+    return state_dir_path(strict) / "trusted.json"
 
 
 def render_help_section(title: str, rows, col: int | None = None) -> str:
@@ -309,7 +342,7 @@ def usage_text() -> str:
     fields = {
         "prog": prog_name(),
         "cache_dir": cache_dir_path(),
-        "trust_file": trust_file_path(),
+        "trust_file": trust_file_path(strict=False),
     }
     usage_wrap_width = max(HELP_MAX_WIDTH - HELP_INDENT, 20)
     usage_lines = ["Usage:"]
@@ -3944,48 +3977,106 @@ def _ensure_root_spec_trusted(
     )
 
 
-def cmd_trust(argv: list[str] | None = None) -> int:
-    prog = prog_name()
-    args = list(argv or [])
-    revoke = False
-    list_mode = False
+class _TrustUsageError(Exception):
+    pass
+
+
+_TRUST_MODE_FLAGS = {"--revoke": "revoke", "--list": "list", "-l": "list", "--check": "check"}
+
+
+def _parse_trust_args(args: list[str], prog: str) -> tuple[str, Path | None, Path | None]:
+    usage_msg = (
+        f"{prog}: usage: {prog} --trust [DIR] [--check | --revoke | --list] [-C DIR] [-f FILE]"
+    )
+    modes: set[str] = set()
     work_dir: Path | None = None
     spec_path: Path | None = None
-    usage_msg = f"{prog}: usage: {prog} --trust [DIR] [--revoke | --list] [-C DIR] [-f FILE]"
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--revoke":
-            revoke = True
-            i += 1
-        elif a in ("--list", "-l"):
-            list_mode = True
+        if a in _TRUST_MODE_FLAGS:
+            modes.add(_TRUST_MODE_FLAGS[a])
             i += 1
         elif a in ("-C", "--dir"):
             if i + 1 >= len(args):
-                raise SystemExit(f"{prog}: {a} requires a directory path")
+                raise _TrustUsageError(f"{prog}: {a} requires a directory path")
             work_dir = Path(args[i + 1]).expanduser()
             i += 2
         elif a in ("-f", "--file"):
             if i + 1 >= len(args):
-                raise SystemExit(f"{prog}: {a} requires a file path")
+                raise _TrustUsageError(f"{prog}: {a} requires a file path")
             spec_path = Path(args[i + 1])
             i += 2
         elif not a.startswith("-") and work_dir is None:
             work_dir = Path(a).expanduser()
             i += 1
         else:
-            raise SystemExit(usage_msg)
-    if revoke and list_mode:
-        raise SystemExit(usage_msg)
-    if list_mode:
-        store = _load_trusted_store()
-        if not store:
-            sys.stdout.write(f"No trusted {SPEC_FILE_NAME} files in {trust_file_path()}\n")
-            return 0
-        for rpath, digest in sorted(store.items()):
-            sys.stdout.write(f"{digest}  {rpath}\n")
+            raise _TrustUsageError(usage_msg)
+    if len(modes) > 1:
+        raise _TrustUsageError(usage_msg)
+    return (next(iter(modes)) if modes else "trust"), work_dir, spec_path
+
+
+def _trust_list(prog: str) -> int:
+    tpath = trust_file_path()
+    store = _load_trusted_store()
+    count = len(store)
+    note = (
+        f"{count} {'entry' if count == 1 else 'entries'}"
+        if store
+        else f"no trusted {SPEC_FILE_NAME} files"
+    )
+    sys.stderr.write(f"{prog}: trust store {tpath} ({note})\n")
+    for rpath, digest in sorted(store.items()):
+        sys.stdout.write(f"{digest}  {rpath}\n")
+    return 0
+
+
+def _trust_check(spec_file: Path, prog: str) -> int:
+    """Report trust of ``spec_file`` via exit status without prompting or writing."""
+    resolved = spec_file.resolve()
+    overlay = _open_compiled_overlay(_compiled_block_of(spec_file))
+    try:
+        snapshot = _get_spec_trust_snapshot(spec_file, prog=prog)
+    except OSError as exc:
+        sys.stderr.write(f"{prog}: cannot read {resolved}: {exc}\n")
+        return 2
+    finally:
+        _close_compiled_overlay(overlay)
+    _local_files, external_templates, pending_commands, digest = snapshot
+    if not pending_commands and not external_templates:
+        sys.stderr.write(f"{prog}: no shell commands in {resolved}\n")
         return 0
+    try:
+        trust_file_path()
+    except SystemExit as exc:
+        sys.stderr.write(f"{exc.code}\n")
+        return 2
+    store = _load_trusted_store()
+    if is_spec_trusted(spec_file, snapshot=snapshot, store=store):
+        sys.stderr.write(f"{prog}: trusted {resolved} (sha256:{digest})\n")
+        return 0
+    note = (
+        " (modified since last --trust)"
+        if _has_stale_trust_digest(resolved, digest, store=store)
+        else ""
+    )
+    sys.stderr.write(f"{prog}: untrusted {resolved}{note}\n")
+    return 1
+
+
+def cmd_trust(argv: list[str] | None = None) -> int:
+    prog = prog_name()
+    args = list(argv or [])
+    try:
+        mode, work_dir, spec_path = _parse_trust_args(args, prog)
+    except _TrustUsageError as exc:
+        if "--check" in args:
+            sys.stderr.write(f"{exc}\n")
+            return 2
+        raise SystemExit(str(exc))
+    if mode == "list":
+        return _trust_list(prog)
     wdir = (work_dir if work_dir is not None else Path.cwd()).resolve()
     found = (
         (_resolve_spec_path(wdir, spec_path, prog), None)
@@ -3993,7 +4084,12 @@ def cmd_trust(argv: list[str] | None = None) -> int:
         else _default_spec_file(wdir)
     )
     spec_file = found[0] if found is not None else None
-    if revoke:
+    if mode == "check":
+        if spec_file is None:
+            sys.stderr.write(f"{prog}: {SPEC_FILE_NAME} not found in {wdir}\n")
+            return 2
+        return _trust_check(spec_file, prog)
+    if mode == "revoke":
         store = _load_trusted_store()
         candidates = (
             [str(spec_file.resolve())]

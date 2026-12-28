@@ -90,8 +90,8 @@ HELP_SECTIONS = (
             ("--init [--force]", "Create a starter .context.bundle in the current directory"),
             (
                 "--trust [opts]",
-                "Trust the current bundle source or revoke/list entries in {trust_file} "
-                "(options: [DIR], --revoke, --list, -C DIR, -f FILE)",
+                "Trust the current bundle source or check/revoke/list entries in {trust_file} "
+                "(options: [DIR], --check, --revoke, --list, -C DIR, -f FILE)",
             ),
             (
                 "--update [--check | --force]",
@@ -126,13 +126,21 @@ HELP_SECTIONS = (
             ("-x, --exclude DIR", "Exclude directory name in --tree (repeatable)"),
             ("--max-lines N", "Maximum output lines for --tree (default: 160)"),
             ("--max-tokens N", "Approximate token budget for --tree (default: 1600)"),
-            ("--check", "Check if a newer version is available without installing (with --update)"),
+            (
+                "--check",
+                "Check for a newer version without installing (with --update), or report "
+                "trust without prompting or writing (with --trust; exit 0 trusted or no shell "
+                "commands, 1 untrusted or modified, 2 usage error or missing spec)",
+            ),
             (
                 "--force",
                 "Overwrite existing .context.bundle (--init) or force reinstall (--update)",
             ),
             ("--revoke", "Revoke trust for the current bundle source (with --trust)"),
-            ("-l, --list", "List bundles/rules, or list trusted specs (with --trust)"),
+            (
+                "-l, --list",
+                "List bundles/rules, or list trusted specs (with --trust; store path on stderr)",
+            ),
             ("-V, --version", "Print version and exit 0"),
             ("-h, --help", "Print this usage and exit 0"),
         ),
@@ -240,7 +248,16 @@ HELP_SECTIONS = (
                 "Use a local package checkout instead of the cache",
             ),
             ("CONTEXT_BUNDLE_CACHE_DIR", "Override the cache directory"),
-            ("XDG_STATE_HOME", "Base directory for context-bundle/trusted.json (default: ~/.local/state)"),
+            (
+                "CONTEXT_BUNDLE_STATE_DIR",
+                "Override the state directory holding trusted.json (absolute path; not passed "
+                "on to bundle commands as XDG_STATE_HOME)",
+            ),
+            (
+                "XDG_STATE_HOME",
+                "Base directory for context-bundle/trusted.json without "
+                "CONTEXT_BUNDLE_STATE_DIR (default: ~/.local/state)",
+            ),
             ("CONTEXT_BUNDLE_SHELL", "Override the shell executable used for cmd directives"),
             ("CONTEXT_BUNDLE_UPDATE_URL", "Override the remote script URL for --update"),
         ),

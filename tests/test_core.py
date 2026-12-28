@@ -51,6 +51,26 @@ class TestCoreHelpers(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=True):
                 self.assertEqual(self.core.cache_dir_path(), Path(d) / "context-bundle")
 
+    def test_state_dir_path_precedence_and_validation(self):
+        cases = (
+            ({"CONTEXT_BUNDLE_STATE_DIR": "/iso/state", "XDG_STATE_HOME": "/xdg"}, Path("/iso/state")),
+            ({"CONTEXT_BUNDLE_STATE_DIR": "", "XDG_STATE_HOME": "/xdg"}, Path("/xdg/context-bundle")),
+            ({"CONTEXT_BUNDLE_STATE_DIR": "  ", "XDG_STATE_HOME": "/xdg"}, Path("/xdg/context-bundle")),
+            ({"HOME": "/home/u"}, Path("/home/u/.local/state/context-bundle")),
+        )
+        for env, expected in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(self.core.state_dir_path(), expected)
+                self.assertEqual(self.core.trust_file_path(), expected / "trusted.json")
+        env = {"CONTEXT_BUNDLE_STATE_DIR": "rel/state", "CONTEXT_BUNDLE_CACHE_DIR": "/c"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", ["context"]):
+            with self.assertRaises(SystemExit) as cm:
+                self.core.trust_file_path()
+            self.assertIn("CONTEXT_BUNDLE_STATE_DIR must be an absolute path", str(cm.exception.code))
+            self.assertEqual(self.core.trust_file_path(strict=False), Path("rel/state/trusted.json"))
+            self.assertIn("rel/state/trusted.json", self.core.usage_text())
+            self.assertEqual(self.core.cache_dir_path(), Path("/c"))
+
     def test_usage_text_renders_help_sections(self):
         header = importlib.import_module("src.header")
         with mock.patch.object(sys, "argv", ["context"]), mock.patch.dict(

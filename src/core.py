@@ -39,14 +39,30 @@ def cache_dir_path() -> Path:
     return base / "context-bundle"
 
 
-def state_dir_path() -> Path:
+STATE_DIR_ENV = "CONTEXT_BUNDLE_STATE_DIR"
+
+
+def state_dir_path(strict: bool = True) -> Path:
+    """Resolve the state directory: override > $XDG_STATE_HOME > ~/.local/state.
+
+    A relative override raises SystemExit when ``strict`` (store access);
+    non-strict callers (help rendering) get the unvalidated path.
+    """
+    override = os.environ.get(STATE_DIR_ENV, "").strip()
+    if override:
+        path = Path(override).expanduser()
+        if strict and not path.is_absolute():
+            raise SystemExit(
+                f"{prog_name()}: {STATE_DIR_ENV} must be an absolute path, got {override!r}"
+            )
+        return path
     xdg = os.environ.get("XDG_STATE_HOME", "").strip()
     base = Path(xdg).expanduser() if xdg else (Path.home() / ".local" / "state")
     return base / "context-bundle"
 
 
-def trust_file_path() -> Path:
-    return state_dir_path() / "trusted.json"
+def trust_file_path(strict: bool = True) -> Path:
+    return state_dir_path(strict) / "trusted.json"
 
 
 def render_help_section(title: str, rows, col: int | None = None) -> str:
@@ -81,7 +97,7 @@ def usage_text() -> str:
     fields = {
         "prog": prog_name(),
         "cache_dir": cache_dir_path(),
-        "trust_file": trust_file_path(),
+        "trust_file": trust_file_path(strict=False),
     }
     usage_wrap_width = max(HELP_MAX_WIDTH - HELP_INDENT, 20)
     usage_lines = ["Usage:"]

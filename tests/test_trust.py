@@ -770,6 +770,107 @@ class TestTrust(AgentsBundleTestCase):
         self.assertTrue(trust_mod.is_spec_trusted(agents))
 
 
+    def test_trust_check_mode_exit_codes_without_store_writes(self):
+        iso = self.tmp / "iso_state"
+        store_file = iso / "trusted.json"
+        xdg_store = self.tmp / "state" / "context-bundle" / "trusted.json"
+        repo = self.tmp / "check_repo"
+        repo.mkdir()
+        spec = repo / ".context.bundle"
+        spec.write_text("cmd printf 'xdg=%s' \"$XDG_STATE_HOME\"\n", encoding="utf-8")
+        plain = self.tmp / "plain_repo"
+        plain.mkdir()
+        (plain / ".context.bundle").write_text("prompt hello\n", encoding="utf-8")
+
+        def check(*extra):
+            return self._run([str(SCRIPT), "--trust", "--check", *extra])
+
+        with mock.patch.dict(os.environ, {"CONTEXT_BUNDLE_STATE_DIR": str(iso)}):
+            with self.subTest(case="untrusted spec exits 1 without writing the store"):
+                r = check("-C", str(repo))
+                self.assertEqual(r.returncode, 1, msg=r.stderr)
+                self.assertEqual(r.stdout, "")
+                self.assertEqual(r.stderr.count("\n"), 1)
+                self.assertIn(f"untrusted {spec.resolve()}", r.stderr)
+                self.assertFalse(iso.exists())
+
+            with self.subTest(case="trust writes only the isolated store"):
+                self._trust(repo)
+                self.assertTrue(store_file.is_file())
+                self.assertFalse(xdg_store.exists())
+
+            with self.subTest(case="trusted spec exits 0 and leaves the store untouched"):
+                before = (store_file.read_bytes(), store_file.stat().st_mtime_ns)
+                r = check(str(repo))
+                self.assertEqual(r.returncode, 0, msg=r.stderr)
+                self.assertEqual(r.stdout, "")
+                self.assertIn(f"trusted {spec.resolve()}", r.stderr)
+                self.assertEqual((store_file.read_bytes(), store_file.stat().st_mtime_ns), before)
+
+            with self.subTest(case="bundle commands keep the caller XDG_STATE_HOME"):
+                r = self._run([str(SCRIPT), "--plain"], cwd=str(repo))
+                self._assert_ok(r)
+                self.assertEqual(r.stdout.count(f"xdg={self.tmp / 'state'}"), 1)
+
+            with self.subTest(case="--list prints the store path on stderr only"):
+                r = self._run([str(SCRIPT), "--trust", "--list"])
+                self._assert_ok(r)
+                self.assertIn(str(store_file), r.stderr)
+                lines = r.stdout.splitlines()
+                self.assertEqual(len(lines), 1)
+                self.assertRegex(lines[0], r"^[0-9a-f]{64}  /")
+
+            with self.subTest(case="modified spec exits 1 with a modified note"):
+                spec.write_text("cmd echo changed\n", encoding="utf-8")
+                before = store_file.read_bytes()
+                r = check("-C", str(repo))
+                self.assertEqual(r.returncode, 1, msg=r.stderr)
+                self.assertIn("modified since last --trust", r.stderr)
+                self.assertEqual(store_file.read_bytes(), before)
+
+            with self.subTest(case="spec without shell commands exits 0"):
+                r = check("-C", str(plain))
+                self.assertEqual(r.returncode, 0, msg=r.stderr)
+                self.assertIn("no shell commands", r.stderr)
+
+            with self.subTest(case="compiled AGENTS.md block uses the overlay digest"):
+                mod = self._load_bundle_module()
+                self._write_compiled(mod, "bundle vitalio/agents-rules:core\ncmd echo compiled_check\n")
+                r = check("-C", str(self.tmp))
+                self.assertEqual(r.returncode, 1, msg=r.stderr)
+                self.assertIn("untrusted", r.stderr)
+                self._trust(self.tmp)
+                r = check("-C", str(self.tmp))
+                self.assertEqual(r.returncode, 0, msg=r.stderr)
+
+            for name, extra, needle in (
+                ("missing spec", ("-C", str(self.tmp / "nowhere_repo")), "not found"),
+                ("missing -f file", ("-C", str(repo), "-f", "missing.bundle"), "not found"),
+                ("with --revoke", ("--revoke",), "usage: context --trust"),
+                ("with --list", ("--list",), "usage: context --trust"),
+                ("unknown flag", ("--bogus",), "usage: context --trust"),
+                ("-C without value", ("-C",), "requires a directory path"),
+            ):
+                with self.subTest(case=f"usage error exits 2: {name}"):
+                    before = store_file.read_bytes()
+                    r = check(*extra)
+                    self.assertEqual(r.returncode, 2, msg=r.stderr)
+                    self.assertEqual(r.stdout, "")
+                    self.assertIn(needle, r.stderr)
+                    self.assertEqual(store_file.read_bytes(), before)
+
+        with mock.patch.dict(os.environ, {"CONTEXT_BUNDLE_STATE_DIR": "relative/state"}):
+            with self.subTest(case="relative override fails on store access"):
+                r = check("-C", str(repo))
+                self.assertEqual(r.returncode, 2, msg=r.stderr)
+                self.assertIn("must be an absolute path", r.stderr)
+                r_list = self._run([str(SCRIPT), "--trust", "--list"])
+                self.assertNotEqual(r_list.returncode, 0)
+                self.assertIn("must be an absolute path", r_list.stderr)
+                r_plain = check("-C", str(plain))
+                self.assertEqual(r_plain.returncode, 0, msg=r_plain.stderr)
+                self.assertFalse((repo / "relative").exists())
+
     def test_cmd_options_strip_from_trust_templates_and_external_digest(self):
         pkg_dir = Path(os.environ["CONTEXT_BUNDLE_LOCAL_PKG_DIR"])
         ext_bundle = pkg_dir / "agents" / "ext_opts.bundle"

@@ -122,7 +122,7 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | `context --list \| -l [pkg]` | List bundles, rules, and built-in variables (default: local `agents/` and `.context.bundle`) |
 | `context --update-cache` | Refresh cached git packages and URL files in `~/.cache/context-bundle` |
 | `context --init [--force]` | Create a starter `.context.bundle` in the current directory |
-| `context --trust [opts]` | Trust the current bundle source or revoke/list entries in `${XDG_STATE_HOME:-~/.local/state}/context-bundle/trusted.json` (options: `[DIR]`, `--revoke`, `--list`, `-C DIR`, `-f FILE`) |
+| `context --trust [opts]` | Trust the current bundle source or check/revoke/list entries in `trusted.json` under the state directory (see `CONTEXT_BUNDLE_STATE_DIR`; options: `[DIR]`, `--check`, `--revoke`, `--list`, `-C DIR`, `-f FILE`) |
 | `context --compile [-f SPEC] [-C DIR]` | Compile `.context.bundle` (or `SPEC`) and its package rules into a delimited block in `AGENTS.md`, keeping user sections; carries trust from a trusted `SPEC` |
 | `context --tree [DIR] [opts]` | Print token-budgeted repository file tree to `stdout` (renders symlinks as `<name> -> <target>`, or `<name> -> <target> (broken)` when dangling, without traversing targets) |
 | `context --update [--check \| --force]` | Self-update `context` from GitHub (`vitalio/context-bundle`) or check for updates |
@@ -143,10 +143,10 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | `-x, --exclude DIR` | Exclude directory name in `--tree` (repeatable) |
 | `--max-lines N` | Maximum output lines for `--tree` (default: `160`) |
 | `--max-tokens N` | Approximate token budget for `--tree` (default: `1600`) |
-| `--check` | Check if a newer version is available without installing (with `--update`) |
+| `--check` | Check for a newer version without installing (with `--update`), or report trust without prompting or writing the trust store (with `--trust`; exit `0` trusted or no shell commands, `1` untrusted or modified, `2` usage error or missing spec; one-line reason on `stderr`) |
 | `--force` | Overwrite existing `.context.bundle` (`--init`) or force reinstall (`--update`) |
 | `--revoke` | Revoke trust for the current bundle source (with `--trust`) |
-| `-l, --list` | List bundles/rules, or list trusted specs (with `--trust`) |
+| `-l, --list` | List bundles/rules, or list trusted specs (with `--trust`; `stdout` holds only `digest  path` lines, the resolved `trusted.json` path goes to `stderr`) |
 | `-V, --version` | Print version and exit `0` |
 | `-h, --help` | Print usage and exit `0` |
 
@@ -158,7 +158,8 @@ context --tree -x bumps -x resolutions --max-lines 160 --max-tokens 1600
 | `CONTEXT_BUNDLE_PLAIN` | Set to `1` to omit transport `Bundle-*` headers and fragment markers |
 | `CONTEXT_BUNDLE_LOCAL_PKG_DIR` | Use a local package checkout instead of the cache |
 | `CONTEXT_BUNDLE_CACHE_DIR` | Override the cache directory (default: `$XDG_CACHE_HOME/context-bundle` or `~/.cache/context-bundle`) |
-| `XDG_STATE_HOME` | Base directory for `context-bundle/trusted.json` (default: `~/.local/state`) |
+| `CONTEXT_BUNDLE_STATE_DIR` | Override the state directory holding `trusted.json` (precedence: `CONTEXT_BUNDLE_STATE_DIR` > `$XDG_STATE_HOME/context-bundle` > `~/.local/state/context-bundle`; empty counts as unset; must be absolute, checked on trust store access; `XDG_STATE_HOME` passed to bundle commands stays unchanged) |
+| `XDG_STATE_HOME` | Base directory for `context-bundle/trusted.json` when `CONTEXT_BUNDLE_STATE_DIR` is unset (default: `~/.local/state`) |
 | `CONTEXT_BUNDLE_SHELL` | Override the shell executable used for `cmd` directives |
 | `CONTEXT_BUNDLE_UPDATE_URL` | Override the remote script URL for `--update` |
 
@@ -258,12 +259,16 @@ preserving declaration order within each scope):
   `context --tree`, across the root spec, local child bundles, and referenced
   external bundles) requires the root `.context.bundle` `(realpath, sha256)`
   command-tree digest to be trusted in
-  `${XDG_STATE_HOME:-~/.local/state}/context-bundle/trusted.json` (`0600`) via
+  `trusted.json` (`0600`) in the state directory (`CONTEXT_BUNDLE_STATE_DIR`,
+  else `${XDG_STATE_HOME:-~/.local/state}/context-bundle`) via
   `context --trust`, `context --init`, or interactive `/dev/tty` `[y/N]`
   confirmation displaying the full pending shell commands (failing closed in
   non-interactive runs with a multiline pending-command summary, flagging specs
   modified since the last `--trust`, while keeping untrusted specs strictly
-  declarative).
+  declarative). `context --trust --check` computes the same digest and reports
+  it through the exit status (`0` trusted or no shell commands, `1` untrusted
+  or modified, `2` usage error or missing spec) without prompting or writing
+  the trust store, so launchers can verify trust before starting a pipeline.
 - `prompt[(system|user | scope=system|user)] <text>` appends text to a Prompt
   fragment (default `"scope": "user"`, failing fast with exit status `2` on
   invalid `scope` values or malformed option lists; CLI `-p` / `--prompt`
