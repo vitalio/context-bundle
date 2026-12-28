@@ -1,3 +1,33 @@
+### ✅ [DONE] F58: Make empty let values rebind and clear variables
+
+> - **Note:** 2026-12-28, Review passed: empty let rebinds in-bundle, counts as not passed at child boundary, tests and docs verified
+
+`let x=` with an empty literal or an empty `let x=$(...)` result currently leaves the previous binding in place without a warning, so `{{x}}` and `if x` keep the stale value (for example a resolver returning nothing leaves an outer path bound and a later `mount {{x}}` fails). The `if val:` guard in `_parse_spec_pass` and the `... and s` guard in the pre-pass simulation in `src/bundle_spec.py` drop empty values entirely; neither is documented.
+
+Agreed semantics: inside a bundle an empty value is a full value; at the child boundary an empty value means "not passed".
+
+- Bump: PATCH
+- Decision: freezing children with empty values was rejected because existing bundles rely on an empty parent value meaning "not provided" (`let vcs_mode=` followed by `if !vcs_mode` computed defaults in todo-md adapters, and `let zon=$(z="{{zon}}"; [ -z "$z" ] && <fallback>)` resolvers in child bundles).
+
+#### Affected files
+
+- `src/bundle_spec.py` (`_parse_spec_pass` let handling, pre-pass `sim_vars` simulation)
+- `README.md` (`let` and `inherited_vars` reference)
+- `agents/bundle.md` (`let` directive reference)
+- `tests/test_bundle_spec.py` and/or `tests/test_bundle.py`
+- `context` (rebuilt single file)
+
+#### Acceptance criteria
+
+- `let x=` and an empty `let x=$(...)` rebind `x` to `""` in the current bundle in both passes: `{{x}}` renders empty, `if x` is false, `if !x` is true (e.g. `let x=/tmp/a`, `let x=`, `if x` / `else` selects the `else` branch).
+- Empty values never claim `export` or session scope: the top-down first-non-empty-writer rule for `export` is preserved and the existing `empty_export` -> `claimed_by_writer2` test stays green; empty values emit no preamble headers.
+- At the child boundary an empty local binding is treated as not passed, identical to an explicit `bundle child x=` or `rule ... x=` parameter: the child's `let x=<default>` and `{{x:def}}` apply, and an earlier non-empty value never leaks to the child through session variables (a root `let x=` clears its own earlier session write).
+- `README.md` and `agents/bundle.md` state that an empty `let` value (literal or command substitution) clears the variable within the bundle and is treated as not passed by child bundles and rules, so their `let x=<default>` and `{{x:def}}` apply.
+- Regression tests cover: empty rebind inside `if`, empty rebind at top level, condition after empty rebind, empty `$(...)` rebind (trusted), empty value not inherited by a child bundle and rule (child default applies, no stale value), and first-non-empty-writer `export` with an empty writer.
+- `python3 build.py && python3 build.py --check` and `python3 -m unittest discover -s tests` pass.
+
+---
+
 ### ✅ [DONE] L3: Review AGENTS.md: remove implementation details
 
 > - **Note:** 2026-12-27, Review passed: AGENTS.md reduced to philosophy, invariants, boundaries and verification; build, 108 tests and todo --check pass. No release: only AGENTS.md and backlog changed.
@@ -424,15 +454,7 @@ Non-interactive untrusted bundle errors in `src/trust.py` currently join every s
 
 ---
 
-### ✅ [DONE] F48: Resolve claimed upstream rules in collect_directive_items before _resolve_package_dir fallback
-
-> - **Note:** 2026-11-30, Verified direct resolution of claimed upstream rules from upstream_rules in collect_directive_items() before _resolve_package_dir() fallback, with unit test coverage in tests/test_upstream.py and tests/test_bundle.py
-
-- When `rule <target>` matches an upstream rule fragment already present in `upstream_rules` (such as `rule vitalio/todo-md` or `rule vitalio/todo-md:todo` when piped from `todo -B`), resolve and render the rule directly from `upstream_rules` in `src/rules_engine.py` (`collect_directive_items()`) without calling `_resolve_package_dir()` or reading the package cache on disk; preserve the existing `_resolve_package_dir()` package cache fallback when `context` runs without `todo -B` on `stdin`.
-- Add unit test coverage in `tests/test_upstream.py` / `tests/test_bundle.py` verifying that piped upstream rules matched by `rule <pkg>` or `rule <pkg>:<rule>` render local bundle variables and populate Layer 1 without requiring or cloning the package directory on disk.
-
----
-
+- ✅ [DONE] F48: Resolve claimed upstream rules in collect_directive_items before _resolve_package_dir fallback — *2026-11-30, Verified direct resolution of claimed upstream rules from upstream_rules in collect_directive_items() before _resolve_package_dir() fallback, with unit test coverage in tests/test_upstream.py and tests/test_bundle.py*
 - ✅ [DONE] F47: Support repeatable -b/--bundle CLI loading with stdin piping, -f overlay mode, and relative URL imports — *2026-11-30, Verified repeatable -b/--bundle CLI loading in any position, piped stdin support, -f overlay mode with trust separation, and relative URL imports via urljoin.*
 - ✅ [DONE] F46: Implement root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, and protocol spec — *2026-11-29, Verified root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, mutable local let rebinding, and docs/protocol.md (v0.28.0)*
 - ✅ [DONE] F35: Compile self-contained AGENTS.md (--compile) and load compiled context with -f/--file override — *2026-11-28* · depends: `F36 -> F34`, `F39`, `D1 -> F44 -> F45`
