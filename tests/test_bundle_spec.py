@@ -1149,6 +1149,83 @@ class TestBundleSpec(AgentsBundleTestCase):
                 self.assertNotIn("empty options", diag)
                 self.assertFalse(marker.exists())
 
+    def test_empty_let_rebinds_and_is_not_inherited(self):
+        (self.tmp / "child.bundle").write_text(
+            "let a=child_default\n"
+            "prompt child a=[{{a}}] b=[{{b:bdef}}]\n",
+            encoding="utf-8",
+        )
+        (self.tmp / "r.md").write_text(
+            "# Description: Empty-value probe rule\n"
+            "- Probe a=[{{a:rdef}}] c=[{{c:cdef}}]\n",
+            encoding="utf-8",
+        )
+        (self.tmp / ".context.bundle").write_text(
+            "let a=stale_a\n"
+            "let a=\n"
+            "prompt top a=[{{a:da}}]\n"
+            "if a\n"
+            "    prompt top if-a true\n"
+            "else\n"
+            "    prompt top if-a false\n"
+            "if !a\n"
+            "    prompt top not-a true\n"
+            "let b=stale_b\n"
+            "if .os\n"
+            "    let b=\n"
+            "prompt inif b=[{{b}}]\n"
+            "if b\n"
+            "    prompt inif if-b true\n"
+            "let c=seed\n"
+            "let c=$(true)\n"
+            "prompt dyn c=[{{c}}]\n"
+            "if !c\n"
+            "    prompt dyn not-c true\n"
+            "bundle ./child.bundle\n"
+            "rule ./r.md\n",
+            encoding="utf-8",
+        )
+        self._trust()
+        r = self._run([str(SCRIPT)], cwd=str(self.tmp))
+        self._assert_ok(r)
+        for expected in (
+            "top a=[]\n",
+            "top if-a false\n",
+            "top not-a true\n",
+            "inif b=[]\n",
+            "dyn c=[]\n",
+            "dyn not-c true\n",
+            "child a=[child_default] b=[bdef]\n",
+            "- Probe a=[rdef] c=[cdef]\n",
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(r.stdout.count(expected), 1)
+        for stale in ("top if-a true", "inif if-b true", "stale_a", "stale_b", "seed"):
+            with self.subTest(stale=stale):
+                self.assertEqual(r.stdout.count(stale), 0)
+
+    def test_empty_let_never_claims_export(self):
+        (self.tmp / "writer.bundle").write_text(
+            "let x=from_writer\n"
+            "export x\n",
+            encoding="utf-8",
+        )
+        (self.tmp / ".context.bundle").write_text(
+            "let y=root_value\n"
+            "export y\n"
+            "let y=\n"
+            "let x=\n"
+            "bundle ./writer.bundle\n"
+            "prompt root x=[{{x}}] y=[{{y}}]\n",
+            encoding="utf-8",
+        )
+        r = self._run([str(SCRIPT)], cwd=str(self.tmp))
+        self._assert_ok(r)
+        self.assertEqual(r.stdout.count("X: from_writer\n"), 1)
+        self.assertEqual(r.stdout.count("root x=[from_writer] y=[]\n"), 1)
+        self.assertEqual(r.stdout.count("root_value"), 0)
+        self.assertEqual(r.stdout.count("\nY:"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

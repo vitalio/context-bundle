@@ -59,6 +59,11 @@
     `export`) are frozen on bundle entry and take precedence; any local
     `<name> not in inherited_vars` can be rebound top-to-bottom within the
     same bundle without leaking to parent/sibling bundles or output headers.
+    An empty value (`let <name>=` or an empty `$(<cmd>)` result) clears the
+    variable within the bundle and counts as not passed for child `bundle`
+    and `rule` invocations (like an explicit empty `<name>=` parameter), so
+    their `let <name>=<default>` and `{{<name>:def}}` apply; empty values
+    never claim `export` scope or emit headers.
   - `export <name...>`: promote variables to session scope in Pass 1 and emit
     non-empty values as single-line `Title-Kebab-Case` context headers in the
     output preamble. Exporting reserved `Bundle-*` headers or leading-dot

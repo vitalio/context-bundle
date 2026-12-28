@@ -514,7 +514,7 @@ def _static_inspect_root_trust_ast(
                     k, v_expr = assign.split("=", 1)
                     k_clean = k.strip()
                     s = v_expr.strip()
-                    if _extract_subshell_command(s) is None and k_clean not in frozen_inherited and s:
+                    if _extract_subshell_command(s) is None and k_clean not in frozen_inherited:
                         sim_vars[k_clean] = s
 
     walk(nodes)
@@ -751,10 +751,17 @@ def _parse_spec_pass(
                         subshell_cache=subshell_cache,
                         scope_key=scope_key,
                     )
-                    if val:
-                        local_lets[k_clean] = val
-                        active_vars[k_clean] = val
-                        bvars[k_clean] = val
+                    local_lets[k_clean] = val
+                    active_vars[k_clean] = val
+                    bvars[k_clean] = val
+                    if not val:
+                        if not in_child_bundle:
+                            for own_scope in (live_sess, session_vars):
+                                if own_scope is not None:
+                                    own_scope.pop(k_clean, None)
+                            if resolved_vars is not None and k_clean in local_exports:
+                                resolved_vars.pop(k_clean, None)
+                    else:
                         if not in_child_bundle:
                             if live_sess is not None:
                                 live_sess[k_clean] = val
@@ -927,7 +934,7 @@ def _parse_spec_pass(
                 )
                 if prepass_only:
                     continue
-                eff_vmap = {**active_vars, **vmap, **caller_vars}
+                eff_vmap = {k: v for k, v in {**active_vars, **vmap, **caller_vars}.items() if v != ""}
                 var_tokens = [f"{k}={v}" for k, v in eff_vmap.items()]
                 for tgt in targets:
                     new_tgt = _qualify_nested_target(tgt, eff_spec_dir, cur_bdir, default_pkg, pkg_dir, prog, kind="rule")

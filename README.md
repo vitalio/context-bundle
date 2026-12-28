@@ -279,6 +279,13 @@ preserving declaration order within each scope):
   precedence. Local variables are passed down to child `rule` and `bundle`
   invocations and never leak upward to parent/sibling bundles or output
   preamble headers.
+  An empty value (`let <k>=` or a `let <k>=$(<cmd>)` that prints nothing)
+  clears `<k>` within the bundle (`{{<k>}}` renders empty, `if <k>` is false,
+  `if !<k>` is true). Like an explicit empty `bundle`/`rule` parameter `<k>=`,
+  it is treated as not passed by child bundles and rules, so their
+  `let <k>=<default>` and `{{<k>:def}}` apply; a root `let <k>=` also drops
+  its own earlier session value, and empty values never claim `export` scope
+  or emit preamble headers.
 - `export <name...>` promotes variables to session scope in a pre-pass before
   content collection (precedence: CLI `key=val` / `CONTEXT_BUNDLE_VARS` > root
   `.context.bundle` `let` and inline `bundle ... key=val` > child bundle
