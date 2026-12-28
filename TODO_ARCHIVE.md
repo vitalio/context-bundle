@@ -1,3 +1,22 @@
+### ✅ [DONE] F59: Isolated state directory and non-interactive trust check for embedding launchers
+
+> - **Note:** 2026-12-28, review passed: state dir override and trust --check verified; build and tests pass
+
+Problem: a launcher that ships a pinned copy of `context` next to its own code needs to keep that copy's trust store apart from the user's global `context` install. Today the state directory (`trusted.json`) can only be moved through `XDG_STATE_HOME`, which the launcher cannot change because bundle shell commands inherit it and derive their own state paths from it. The launcher also needs to detect an untrusted bundle before it starts a pipeline rather than relying on the mid-pipe failure.
+
+Affected: `src/core.py` (`state_dir_path`, `trust_file_path`), `src/trust.py` (`cmd_trust`), `src/header.py` (environment help rows), `README.md` (command table, environment table, trust section), `tests/test_core.py`, `tests/test_trust.py`, rebuilt `context`.
+
+Acceptance criteria:
+1. `CONTEXT_BUNDLE_STATE_DIR` overrides the state directory with precedence `CONTEXT_BUNDLE_STATE_DIR` > `$XDG_STATE_HOME/context-bundle` > `~/.local/state/context-bundle`. Every consumer of the state directory (including `trusted.json`) uses it; empty or whitespace-only values count as unset; a relative path fails with an explicit error and non-zero exit only when the trust store is accessed. `XDG_STATE_HOME` passed to bundle commands stays unchanged, and `CONTEXT_BUNDLE_CACHE_DIR` behavior is unchanged.
+2. `context --trust --check [DIR] [-C DIR] [-f FILE]` computes the same command-tree digest as `--trust` (including the compiled `AGENTS.md` overlay) and exits `0` when that digest is trusted or the spec has no shell commands, `1` when the spec is untrusted or modified, and `2` on usage errors or a missing spec. It prints nothing to stdout and a one-line reason to stderr, never prompts, never writes the trust store, and is mutually exclusive with `--revoke` and `--list`.
+3. `context --trust --list` always prints the resolved `trusted.json` path to stderr; stdout keeps only `digest  path` lines.
+4. `--help` and the README environment and command tables document `CONTEXT_BUNDLE_STATE_DIR` and the `--check` mode.
+5. Tests cover the precedence, empty and relative values, `XDG_STATE_HOME` being ignored when the override is set, `--check` exit codes 0/1/2 with no store writes, exclusivity with `--revoke`/`--list`, and the `--list` path on stderr; `python3 build.py && python3 build.py --check` and `python3 -m unittest discover -s tests` pass.
+
+- Bump: MINOR
+
+---
+
 ### ✅ [DONE] F58: Make empty let values rebind and clear variables
 
 > - **Note:** 2026-12-28, Review passed: empty let rebinds in-bundle, counts as not passed at child boundary, tests and docs verified
@@ -418,42 +437,7 @@ Non-interactive untrusted bundle errors in `src/trust.py` currently join every s
 
 ---
 
-### ✅ [DONE] F49: Add root-only header directive, if/elif condition syntax (|, and/or, key/!key), wire-only protocol.md, and trust gating
-
-> - **Note:** 2026-12-14, verified: root-only header directive, 3-tier header taxonomy, upgraded if/elif condition syntax (|, and/or, unary key/!key), wire-only docs/protocol.md, trust gating, and unit tests
-
-- Bump: `MINOR`
-- Add the root-only `header <Key>[:] <Value>` directive, 3-tier protocol header taxonomy (`Transport`, `Root System Bundle-*`, `Context`), `Bundle-*` export prohibition, and upgraded `if`/`elif` condition syntax (`|`, `and`/`or`, unary `<key>`/`!<key>` with transitional backward compatibility) across `src/bundle.py`, `src/rules_engine.py`, `src/header.py`, `docs/protocol.md`, `README.md`, and `AGENTS.md`:
-  - **Upgraded `if` / `elif` condition syntax (`|`, `and`/`or`, unary `<key>` / `!<key>`) with transitional compatibility**:
-    - **Unary non-empty / empty predicates**: support `if <key>` (true when `vars_map.get(key, "") != ""`) and `if !<key>` (true when `vars_map.get(key, "") == ""`).
-    - **Pipe `|` value alternatives**: support `|` as the canonical value separator in `<key>=<v1>|<v2>` (`in`) and `<key>!=<v1>|<v2>` (`not in`), interpolating `{{var:default}}` placeholders per option.
-    - **Explicit `and` / `or` boolean operators**: support `and` and `or` between condition predicates with standard precedence (`and` binds tighter than `or`: split condition tokens on `or` into disjunctive clauses, and evaluate each clause as a conjunction of predicates separated by `and`).
-    - **Transitional backward compatibility (until `F51`)**: keep accepting comma-separated values (`<key>=v1,v2`), trailing empty comparisons (`<key>=` and `<key>!=`), adjacent space-separated predicates as implicit `and`, dotless `os`/`vcs`/`piped` builtin aliases, and `Workdir:` fallback so existing unmigrated projects continue working during the migration window.
-  - **Syntax & case-insensitive `Title-Kebab-Case` normalization for `header`**:
-    - Accept both `header Bundle-Pre-Run: source /usr/local/bin/jtools_functions.sh && sb 1` / `header Bundle-Post-Run: sed '/SECRET/d'` and `header bundle-pre-run ...` / `header bundle-post-run ...` (optional trailing `:` after `<Key>`), normalizing `<Key>` via `_normalize_header_name()` so `bundle-pre-run` and `bundle-post-run` resolve to `Bundle-Pre-Run` and `Bundle-Post-Run`.
-    - Interpolate `{{var:default}}` template placeholders in `<Value>` using current bundle variables (`bvars`).
-  - **Three-tier header enforcement & duplicate-override warnings**:
-    - **Root-only boundary**: allow `header` strictly in the root `.context.bundle` (and the root spec section of a compiled `AGENTS.md` block where `not in_child_bundle and not is_external`). When `header` is encountered in a child or external `.bundle`, ignore it and emit a warning on `stderr` (`warning: ignored 'header ...' in local/external bundle ... (only allowed in root .context.bundle)`).
-    - **Reserved transport headers**: ignore attempts to set `Bundle-Protocol`, `Bundle-Boundary`, `Bundle-Name`, or `Bundle-Command` via `header` and emit a warning on `stderr`.
-    - **Duplicate `header` override warning**: if `header` is specified multiple times for the same normalized header key (or conflicts with an earlier `workdir` / `mount`), keep the last value and emit a warning on `stderr` (`warning: duplicate header '<Key>' in .context.bundle; overriding previous value`).
-    - **Prohibit `Bundle-*` in `export` and upstream `stdin`**: reject `export` of any variable name that normalizes to `Bundle-*` (`bundle_*` / `bundle-*`) with a non-zero exit error (`cannot export reserved 'Bundle-*' system header ...; use 'header' in root .context.bundle`), and ignore any incoming `Bundle-*` system headers other than `Bundle-Protocol`, `Bundle-Name`, `Bundle-Command`, `Bundle-Boundary`, and `Bundle-Workdir` on piped `stdin`.
-  - **Built-in header handlers (`workdir` & `mount` syntactic sugar) and `--trust` gate**:
-    - Route `header bundle-workdir <path>` through the `Bundle-Workdir` handler in Pass 1 and Pass 2 (resolving `<path>` relative to `.dir` with `~` expansion, verifying the directory exists, updating `.workdir`, and recomputing `.vcs`), keeping `workdir <path>` as syntactic sugar.
-    - Route `header bundle-mount <path...>` through the `Bundle-Mount` handler (parsing space-separated paths via `shlex.split`, resolving relative to `.dir` with `~` expansion, verifying each path exists on disk, deduplicating, and emitting `Bundle-Mount: <abs_1>, <abs_2>, ...`), keeping repeatable `mount <path...>` as syntactic sugar.
-    - Require `context --trust` for `header` directives in `.context.bundle` / compiled `AGENTS.md`: include `header` directives in `_static_inspect_root_trust_ast()`, `_collect_spec_trust_tree()`, and the command-tree trust digest in `src/bundle.py` alongside `cmd`.
-    - Emit custom root headers (such as `Bundle-Pre-Run: ...` and `Bundle-Post-Run: ...`) in the protocol preamble and allow root non-`Bundle-*` `header` definitions to override `export` headers of the same normalized name.
-  - **Scope `docs/protocol.md` strictly to the wire protocol & add clickable Markdown links**:
-    - Keep `docs/protocol.md` 100% focused on the `context-bundle-protocol` v1 wire format without `.bundle` directive syntax or legacy references:
-      1. Stream Layout (preamble header block, body sections `===== Rules =====`, `===== $ <command> =====`, `===== Prompt =====`, and `--plain` mode).
-      2. Three-Tier Header Taxonomy & `Bundle-*` System Headers (Transport headers: `Bundle-Protocol`, `Bundle-Name`, `Bundle-Command`, `Bundle-Boundary`; Root System headers: `Bundle-Workdir`, `Bundle-Mount`, `Bundle-Pre-Run`, `Bundle-Post-Run`; Context headers: non-`Bundle-*` `Key: Value`).
-      3. Producer Header Namespacing on Piped `stdin` (`Bundle-Name: <owner>/<repo>` -> `<owner>.<repo>.<key>` and unambiguous `<repo>.<key>`, duplicate producer rejection, and ignoring incoming `Bundle-Mount` / `Bundle-Pre-Run` / `Bundle-Post-Run` on `stdin`).
-      4. Typed Fragment Markers & Stream Merging (`<!-- bundle:<nonce>:part <json> -->` .. `<!-- bundle:<nonce>:end -->`, 4 canonical kinds `rule`, `file`, `cmd`, `prompt`, rule deduplication/stratification, and file span merging).
-    - Document `.var` engine builtins (`.os`, `.vcs`, `.piped`, `.workdir`, `.dir`), `if` / `elif` syntax (`<key>`, `!<key>`, `|`, `and`, `or`), `let` rebinding, and root `.context.bundle` directives (`header`, `workdir`, `mount`) in `README.md` (`.context.bundle Format & Directive Reference`) and `AGENTS.md`.
-    - Turn the plain backtick references to `[docs/protocol.md](docs/protocol.md)` and `[docs/adr/0001-compiled-agents-md.md](docs/adr/0001-compiled-agents-md.md)` in `README.md` into clickable Markdown links.
-- Add unit tests in `tests/test_bundle.py`, `tests/test_rules_engine.py`, and `tests/test_cli.py` covering `if <key>`, `if !<key>`, `<key>=a|b`, `and` / `or` precedence, `_cond_is_invariant()` with `and`/`or`/unary tokens, `header Key: Value` and `header key value` normalization (`Bundle-Pre-Run`, `Bundle-Post-Run`), `Bundle-Workdir`/`Bundle-Mount` handler dispatch, duplicate `header` warnings, child/external bundle and transport-header ignore warnings, `export bundle_*` rejection, `--trust` enforcement, and `--compile` round-trips.
-
----
-
+- ✅ [DONE] F49: Add root-only header directive, if/elif condition syntax (|, and/or, key/!key), wire-only protocol.md, and trust gating — *2026-12-14, verified: root-only header directive, 3-tier header taxonomy, upgraded if/elif condition syntax (|, and/or, unary key/!key), wire-only docs/protocol.md, trust gating, and unit tests*
 - ✅ [DONE] F48: Resolve claimed upstream rules in collect_directive_items before _resolve_package_dir fallback — *2026-11-30, Verified direct resolution of claimed upstream rules from upstream_rules in collect_directive_items() before _resolve_package_dir() fallback, with unit test coverage in tests/test_upstream.py and tests/test_bundle.py*
 - ✅ [DONE] F47: Support repeatable -b/--bundle CLI loading with stdin piping, -f overlay mode, and relative URL imports — *2026-11-30, Verified repeatable -b/--bundle CLI loading in any position, piped stdin support, -f overlay mode with trust separation, and relative URL imports via urljoin.*
 - ✅ [DONE] F46: Implement root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, and protocol spec — *2026-11-29, Verified root workdir/mount directives, .var builtins, Bundle-Workdir/Bundle-Mount protocol headers, mutable local let rebinding, and docs/protocol.md (v0.28.0)*
